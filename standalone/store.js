@@ -2,8 +2,11 @@ import fs from 'node:fs';
 import { repoPath } from '../repo-root.js';
 
 export class MonitorStore {
-  constructor(file = repoPath('wallet-monitor-state.json')) {
+  constructor(file = repoPath('wallet-monitor-state.json'), { eventRetentionMs = 10 * 60_000 } = {}) {
     this.file = file;
+    // Wallet events stay long enough to serve as a scanner score boost, never
+    // less than the 10-minute convergence horizon.
+    this.eventRetentionMs = Math.max(10 * 60_000, Number(eventRetentionMs) || 0);
     this.data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {
       version: 1, wallets: {}, pending: {}, seen: {}, events: [], signals: {}, attempts: {}, paused: false,
     };
@@ -14,7 +17,7 @@ export class MonitorStore {
     fs.renameSync(`${this.file}.tmp`, this.file);
   }
   prune(now = Date.now()) {
-    this.data.events = this.data.events.filter(e => now - e.at < 10 * 60_000);
+    this.data.events = this.data.events.filter(e => now - e.at < this.eventRetentionMs);
     for (const [key, at] of Object.entries(this.data.seen)) if (now - at > 24 * 3600_000) delete this.data.seen[key];
     for (const [mint, s] of Object.entries(this.data.signals)) if (s.done && now - s.createdAt > 24 * 3600_000) delete this.data.signals[mint];
     // Attempt records double as mint-level duplicate protection; a day matches

@@ -1,13 +1,13 @@
 # Meridian
 
-Standalone wallet-triggered Meteora DLMM bot for Solana. It waits for fresh LP entries by tracked wallets, screens the matching token, and manages positions with deterministic rules. No LLM or Meridian server is required.
+Deterministic Meteora DLMM bot for Solana (branch `op-xllm`). A pool scanner finds and screens entries on its own; tracked smart wallets are an **optional supporting signal**. Positions are managed with deterministic rules. No LLM or Meridian server is required, and the bot runs with zero smart wallets configured.
 
 ## Flow
 
-1. Watch tracked LP wallets through Solana WebSocket notifications, with signature backfill for missed events.
-2. Count distinct wallets adding meaningful quote-side liquidity to the same **mint address**, across pools, within a rolling window (default: two wallets in 120 seconds).
-3. Screen that mint and its eligible token/SOL pools using Meteora and Jupiter data and on-chain token checks.
-4. Recheck exposure, price movement, balances, and transaction safety before entry. Failed screening waits within a bounded deadline.
+1. **Scanner (primary)** — every `screeningIntervalMin` (default 15) query Meteora pool discovery with the screening thresholds, drop held/attempted/blacklisted/cooldown pools, and rank by fee/active-TVL.
+2. **Smart-wallet support (optional)** — tracked LP wallets are watched through Solana WebSocket notifications. Recent deposits into a mint (within `walletBoostWindowMin`) raise its score by `walletBoostPerWallet` per distinct wallet, capped at `walletBoostMax`. With `walletFastEntry` (default on), a convergence of `walletThreshold` wallets inside `walletWindowSec` also triggers an immediate screened entry attempt. Wallets never bypass screening, and their absence never blocks an entry.
+3. Deep-screen the top `scanDeepScreenCount` candidates (Jupiter audit, on-chain mint/Token-2022 checks, 30m volatility). The first pass is entered.
+4. Recheck price movement, balances (and, for wallet entries, wallet exposure) right before signing.
 5. Monitor positions independently and execute rule-based closes and fee claims.
 
 Shadow mode is the default and forces `DRY_RUN=true` for all transaction paths. It records proposals without submitting them. Read [user-config.example.json](user-config.example.json) for supported settings. Monitoring and screening implementation details are in [standalone/](standalone/).
@@ -19,8 +19,9 @@ Use Node.js 18 or newer and a Solana RPC provider supporting WebSocket subscript
 ```sh
 npm install
 npm run setup
+node cli.js scan            # optional: one read-only scanner pass
+# optional support signal:
 node cli.js wallets add --wallet ADDRESS --name NAME
-node cli.js wallets add --wallet OTHER_ADDRESS --name OTHER_NAME
 npm start
 ```
 
@@ -41,7 +42,7 @@ Supported infrastructure overrides:
 
 Balances use standard RPC, including SPL Token and Token-2022. PnL defaults to Meteora portfolio and position APIs, with an on-chain fallback. Jupiter supplies prices, token data, and swaps. Telegram is notification-only; the previous agent chat and command menus are archived.
 
-To enable live trading, review your thresholds, wallet list, and shadow results, set `shadowMode` to `false`, remove any `DRY_RUN=true` override, and restart. Configuration edits take effect after restart.
+To enable live trading, review your thresholds, scanner and shadow results, set `shadowMode` to `false`, remove any `DRY_RUN=true` override, and restart. Configuration edits take effect after restart.
 
 ## Commands
 
@@ -50,6 +51,7 @@ node cli.js help
 node cli.js status
 node cli.js balance
 node cli.js positions
+node cli.js scan
 node cli.js screen --mint ADDRESS
 node cli.js pool --pool ADDRESS
 node cli.js manage --dry-run
@@ -57,7 +59,7 @@ node cli.js close --position ADDRESS --dry-run
 node cli.js performance
 ```
 
-`screen --mint` is read-only and never deploys. New entries are available only through wallet convergence. Manual close, claim, and swap operations remain available; run `help` for arguments. The CLI no longer writes skills into your home directory.
+`scan` and `screen --mint` are read-only and never deploy. New entries come from the running scanner (and optional wallet fast entries). Manual close, claim, and swap operations remain available; run `help` for arguments. The CLI no longer writes skills into your home directory.
 
 For a managed daemon:
 

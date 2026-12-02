@@ -64,6 +64,23 @@ export const config = {
     maxPendingTransactions: u.maxPendingWalletTransactions ?? 1000,
     walletGroups: u.walletGroups ?? {},
   },
+  // ─── Deterministic pool scanner (primary entry source) ───
+  // The bot scans Meteora pool discovery on its own cadence and enters the best
+  // pool that passes every screen. Smart wallets are a supporting signal only:
+  // recent wallet deposits boost a candidate's score, and (walletFastEntry) a
+  // convergence can trigger an immediate screened entry. With no wallets
+  // configured the bot still runs on the scanner alone.
+  scanner: {
+    enabled: u.scanEnabled !== false,
+    intervalMin: Number(u.screeningIntervalMin ?? 15),
+    pageSize: Number(u.scanPageSize ?? 50),
+    deepScreenCount: Number(u.scanDeepScreenCount ?? 5),
+    category: u.category ?? "trending",
+    walletFastEntry: u.walletFastEntry !== false,
+    walletBoostWindowMin: Number(u.walletBoostWindowMin ?? 60),
+    walletBoostPerWallet: Number(u.walletBoostPerWallet ?? 0.25),
+    walletBoostMax: Number(u.walletBoostMax ?? 1),
+  },
   // ─── Risk Limits ─────────────────────────
   risk: {
     maxPositions:    u.maxPositions    ?? 3,

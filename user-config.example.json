@@ -1,12 +1,21 @@
 {
   "_readme": [
-    "Standalone wallet-triggered bot. Copy to user-config.json and edit.",
+    "Deterministic DLMM bot: the pool scanner is the primary entry source; smart wallets are an optional support signal (score boost + optional fast entry). Copy to user-config.json and edit.",
     "Omitted keys fall back to the defaults in config.js.",
     "shadowMode: true forces DRY_RUN; set false and remove DRY_RUN=true only when ready for live trading.",
     "The previous LLM/server-driven implementation is archived on the local legacy branch."
   ],
   "shadowMode": true,
   "walletAddress": "",
+  "scanEnabled": true,
+  "screeningIntervalMin": 15,
+  "scanPageSize": 50,
+  "scanDeepScreenCount": 5,
+  "category": "trending",
+  "walletFastEntry": true,
+  "walletBoostWindowMin": 60,
+  "walletBoostPerWallet": 0.25,
+  "walletBoostMax": 1,
   "walletThreshold": 2,
   "walletWindowSec": 120,
   "screeningDeadlineSec": 120,

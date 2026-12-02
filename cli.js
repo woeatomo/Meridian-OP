@@ -2,14 +2,15 @@
 import './envcrypt.js';
 import { parseArgs } from 'node:util';
 
-const HELP = `Meridian — standalone wallet-triggered DLMM bot
+const HELP = `Meridian — deterministic DLMM bot (pool scanner + optional smart-wallet support)
 
 Commands:
-  start                           Start wallet monitoring and deterministic exits
+  start                           Start the scanner, wallet support monitor and deterministic exits
   status                          Show persisted monitor state (no network)
   balance                         Read native SOL and token balances
   positions [--wallet ADDRESS]    Read open positions
   pnl --pool ADDRESS --position ADDRESS
+  scan                            Run one scanner pass, read-only; never deploys
   screen --mint ADDRESS           Screen one mint, read-only; never deploys
   pool --pool ADDRESS             Read focused pool metrics
   active-bin --pool ADDRESS       Read the current on-chain bin
@@ -17,7 +18,7 @@ Commands:
   close --position ADDRESS [--reason TEXT] [--skip-swap]
   claim --position ADDRESS
   swap --from MINT --to MINT --amount NUMBER
-  wallets                         List the monitored LP wallets
+  wallets                         List the smart wallets (optional support signal)
   wallets add --wallet ADDRESS [--name NAME]
   wallets remove --wallet ADDRESS
   blacklist                       List blocked token mints
@@ -29,8 +30,9 @@ Commands:
 
 Flags: --dry-run forces all transaction operations to simulate only.
 Configuration: user-config.json (restart the daemon after editing).
-New entries are made only by wallet convergence; manual deploy and broad
-candidate scanning belong to the legacy branch.
+Entries come from the deterministic pool scanner. Smart wallets are optional:
+recent wallet deposits boost a candidate's score and, with walletFastEntry,
+a convergence triggers an immediate screened entry. No LLM is involved.
 `;
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
@@ -60,6 +62,17 @@ async function main() {
     case 'balance': return out(await (await import('./tools/wallet.js')).getWalletBalances({ force: true }));
     case 'positions': return out(await (await import('./tools/dlmm.js')).getMyPositions({ force: true, wallet_address: flags.wallet }));
     case 'pnl': return out(await (await import('./tools/dlmm.js')).getPositionPnl({ pool_address: requireFlag('pool'), position_address: requireFlag('position') }));
+    case 'scan': {
+      const { scanOnce } = await import('./standalone/scanner.js');
+      const { MonitorStore } = await import('./standalone/store.js');
+      const store = new MonitorStore(undefined, { eventRetentionMs: config.scanner.walletBoostWindowMin * 60_000 });
+      const result = await scanOnce({ events: store.data.events, attempts: store.data.attempts });
+      const c = result.candidate;
+      return out({
+        candidate: c ? { mint: c.mint, pool: c.pool_address, score: c.score, wallet_support: c.support, pool_name: c.screened.pool.name ?? null } : null,
+        considered: result.considered, ranked: result.ranked, rejected: result.rejected.slice(0, 20),
+      });
+    }
     case 'screen': return out(await (await import('./standalone/screening.js')).screenMint(requireFlag('mint')));
     case 'pool': return out(await (await import('./standalone/screening.js')).poolDetail(requireFlag('pool')));
     case 'active-bin': return out(await (await import('./tools/dlmm.js')).getActiveBin({ pool_address: requireFlag('pool') }));
@@ -92,7 +105,7 @@ async function main() {
       if (!Number.isFinite(hours) || hours <= 0) throw new Error('--hours must be positive');
       return out({ summary: getPerformanceSummary(), recent: getPerformanceHistory({ hours }) });
     }
-    case 'config': return out({ shadowMode: config.standalone.shadow, risk: config.risk, screening: config.screening, management: config.management, strategy: config.strategy, schedule: config.schedule });
+    case 'config': return out({ shadowMode: config.standalone.shadow, scanner: config.scanner, risk: config.risk, screening: config.screening, management: config.management, strategy: config.strategy, schedule: config.schedule });
     default: throw new Error(`Unknown command "${cmd}". Run meridian help. Legacy commands are archived on the legacy branch.`);
   }
 }

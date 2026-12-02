@@ -100,7 +100,7 @@ test('telegram admin menu schema is complete and every control renders', async (
   const {config} = await import('../config.js');
   const {_test} = await import('../standalone/telegram-admin.js');
   const {SECTIONS, byKey, editHint, validate, sectionMenu, fmtValue} = _test;
-  assert.deepEqual(SECTIONS.map(s => s.id), ['trigger', 'screening', 'risk', 'strategy', 'exits', 'rpc']);
+  assert.deepEqual(SECTIONS.map(s => s.id), ['scanner', 'trigger', 'screening', 'risk', 'strategy', 'exits', 'rpc']);
   assert.ok(SECTIONS.some(s => s.id === 'strategy' && s.settings.some(x => x.k === 'strategy')), 'strategy shape must be configurable');
 
   for (const section of SECTIONS) {

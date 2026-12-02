@@ -37,7 +37,9 @@ export function rejectToken(token, mint, s, now = Date.now()) {
   if (s.maxTokenAgeHours != null && age > s.maxTokenAgeHours) return 'Token too old';
   return null;
 }
-export function rejectPool(p, mint, s) {
+// requireVolatility=false is for the broad scanner pre-filter: list rows may lack
+// a usable short-window volatility; the deep screen (screenMint) always requires it.
+export function rejectPool(p, mint, s, { requireVolatility = true } = {}) {
   if (p.token_x?.address !== mint || p.token_y?.address !== config.tokens.SOL || p.pool_type !== 'dlmm') return 'Requires an exact-mint DLMM token/SOL pool';
   if (p.is_blacklisted !== false) return 'Pool blacklist status unsafe or unknown';
   if (!Array.isArray(p.token_x.warnings) || !Array.isArray(p.token_y.warnings)) return 'Pool token warnings unavailable';
@@ -53,7 +55,7 @@ export function rejectPool(p, mint, s) {
     const n = number(raw);
     if (n == null || n < min || (max != null && n > max)) return `${label} outside limits or unknown`;
   }
-  if (!(number(p.volatility) > 0) || !(number(p.pool_price) > 0)) return 'Volatility or price unavailable';
+  if ((requireVolatility && !(number(p.volatility) > 0)) || !(number(p.pool_price) > 0)) return 'Volatility or price unavailable';
   return null;
 }
 export async function checkMintOnChain(mint) {

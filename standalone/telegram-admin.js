@@ -32,7 +32,20 @@ export const ADMIN_COMMANDS = [
 // path: live config object path; type drives validation + rendering.
 const SECTIONS = [
   {
-    id: "trigger", title: "🚦 Trigger", desc: "Convergence detection",
+    id: "scanner", title: "🔭 Scanner", desc: "Primary entry source — smart wallets only support it",
+    settings: [
+      { k: "scanEnabled", path: ["scanner", "enabled"], type: "bool", restart: true },
+      { k: "screeningIntervalMin", path: ["scanner", "intervalMin"], type: "int", min: 1, max: 1440, unit: "min", restart: true },
+      { k: "scanPageSize", path: ["scanner", "pageSize"], type: "int", min: 5, max: 200 },
+      { k: "scanDeepScreenCount", path: ["scanner", "deepScreenCount"], type: "int", min: 1, max: 20 },
+      { k: "walletFastEntry", path: ["scanner", "walletFastEntry"], type: "bool" },
+      { k: "walletBoostWindowMin", path: ["scanner", "walletBoostWindowMin"], type: "int", min: 10, max: 1440, unit: "min", restart: true },
+      { k: "walletBoostPerWallet", path: ["scanner", "walletBoostPerWallet"], type: "float", min: 0, max: 5 },
+      { k: "walletBoostMax", path: ["scanner", "walletBoostMax"], type: "float", min: 0, max: 10 },
+    ],
+  },
+  {
+    id: "trigger", title: "🚦 Wallet signal", desc: "Smart-wallet convergence (support signal, optional)",
     settings: [
       { k: "walletThreshold", path: ["standalone", "walletThreshold"], type: "int", min: 1, max: 10, unit: "wallets" },
       { k: "walletWindowSec", path: ["standalone", "windowSec"], type: "int", min: 10, max: 3600, unit: "s" },
@@ -352,7 +365,11 @@ async function statusText() {
     `🖥 <b>Status</b>`,
     `Mode: ${config.standalone.shadow ? "🌑 SHADOW" : "🔴 LIVE"} | DRY_RUN=${process.env.DRY_RUN === "true"}`,
     `Uptime: ${Math.floor(process.uptime() / 60)} min`,
-    `Wallets monitored: ${wallets.total} (trigger: ${config.standalone.walletThreshold} in ${config.standalone.windowSec}s)`,
+    (() => {
+      const scan = adminContext.scanStatus?.();
+      return scan ? `Scanner: ${scan.enabled ? `every ${scan.intervalMin}m` : "OFF"} | runs=${scan.runs} entries=${scan.entries} last=${scan.last ?? "n/a"}` : "Scanner: n/a";
+    })(),
+    `Smart wallets (support): ${wallets.total} (fast entry: ${config.scanner.walletFastEntry ? `${config.standalone.walletThreshold} in ${config.standalone.windowSec}s` : "off"})`,
     `RPC: monitor=${hostOf(monitorUrl)} balance=${hostOf(balanceUrl)}${fallbackUrl ? ` fallback=${hostOf(fallbackUrl)}` : ""}`,
     `Monitor: tx=${stats.transactions ?? 0} entries=${stats.entries ?? 0} lag=${stats.lastLagMs != null ? `${(stats.lastLagMs / 1000).toFixed(1)}s` : "n/a"} errors=${stats.errors ?? 0}`,
     `Signals active: ${adminContext.activeSignals?.() ?? 0}`,
@@ -546,14 +563,15 @@ async function handleText(text) {
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────
 
-const adminContext = { monitor: null, activeSignals: null };
+const adminContext = { monitor: null, activeSignals: null, scanStatus: null };
 
 // Exposed for the menu-schema tests in test/cleanup.test.js.
 export const _test = { SECTIONS, byKey, editHint, validate, sectionMenu, fmtValue };
 
-export function startAdmin({ monitor = null, activeSignals = null } = {}) {
+export function startAdmin({ monitor = null, activeSignals = null, scanStatus = null } = {}) {
   adminContext.monitor = monitor;
   adminContext.activeSignals = activeSignals;
+  adminContext.scanStatus = scanStatus;
   const stop = startAdminPolling(async ({ message, callback }) => {
     if (callback) await handleCallback(callback);
     else if (message) await handleText(message.text);

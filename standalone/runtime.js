@@ -1,5 +1,9 @@
-// Standalone orchestrator: monitor → convergence signal → focused screening →
-// revalidated deploy → deterministic exits. No Meridian server, no LLM authority.
+// Standalone orchestrator, fully deterministic (no LLM, no Meridian server):
+//   scanner (primary)  → ranked pool candidates → deep screen → revalidated deploy
+//   smart wallets      → supporting signal: score boost + optional fast entry
+//   exits              → deterministic rules on their own cadences
+//
+// The bot runs with zero smart wallets configured; wallets only add support.
 //
 // Entry and exit paths are independent: exits keep running while a signal is
 // being screened, and wallet mutations are serialized by the wallet lock
@@ -13,6 +17,8 @@ import { sendMessage as tgSend, isEnabled as tgEnabled } from "../telegram.js";
 import { MonitorStore, finishSignal } from "./store.js";
 import { WalletMonitor } from "./monitor.js";
 import { screenMint, poolDetail } from "./screening.js";
+import { scanOnce } from "./scanner.js";
+import { listSmartWallets } from "../smart-wallets.js";
 import { exposureStillPresent } from "./events.js";
 import { getMyPositions } from "../tools/dlmm.js";
 import { executeTool } from "../tools/executor.js";
@@ -32,8 +38,26 @@ let shuttingDown = false;
 let manageBusy = false;
 let pollBusy = false;
 let pursuing = false;
+let scanBusy = false;
 const timers = {};
 const signalQueue = [];
+const scanStats = { runs: 0, entries: 0, last: null };
+
+// Wallet signals and the scanner share one entry path; serialize it so two
+// sources can never race into a double deploy.
+let entryChain = Promise.resolve();
+function serializeEntry(fn) {
+  const run = entryChain.then(fn, fn);
+  entryChain = run.catch(() => {});
+  return run;
+}
+
+const finish = (signal, reason) => finishSignal(store, signal, reason, config.standalone);
+
+function lpWalletCount() {
+  try { return listSmartWallets().wallets.filter(w => !w.type || w.type === "lp").length; }
+  catch { return 0; }
+}
 
 async function notify(text) {
   try { if (tgEnabled()) await tgSend(text); } catch { /* notifications are best-effort */ }
@@ -42,6 +66,13 @@ async function notify(text) {
 // ─── Signal pursuit ──────────────────────────────────────────────────────────
 
 function onSignal(signal) {
+  // Boost-only mode: the convergence events are already stored and lift the
+  // mint's scanner score; no immediate entry attempt.
+  if (!config.scanner.walletFastEntry) {
+    finish(signal, "boost only (walletFastEntry off)");
+    log("signal", `Convergence on ${signal.mint.slice(0, 8)} (${signal.events.length} wallets) — recorded as scanner boost`);
+    return;
+  }
   signalQueue.push(signal);
   void drainSignals();
 }
@@ -55,7 +86,7 @@ async function drainSignals() {
       try {
         await pursueSignal(signal);
       } catch (e) {
-        finishSignal(store, signal, `error: ${e.message}`);
+        try { finish(signal, `error: ${e.message}`); } catch { /* never let bookkeeping kill the loop */ }
         log("signal_error", `Signal ${signal.mint.slice(0, 8)} aborted: ${e.message}`);
       }
     }
@@ -71,14 +102,14 @@ async function pursueSignal(signal) {
   log("signal", `Convergence on ${signal.mint.slice(0, 8)}: ${signal.events.length} wallets [${wallets}] — screening with ${config.standalone.screeningDeadlineSec}s deadline`);
   let lastReason = "no attempt";
   while (!shuttingDown && !signal.done && Date.now() < signal.deadline) {
-    const reason = await attemptEntry(signal);
+    const reason = await serializeEntry(() => attemptEntry(signal));
     if (reason == null) return;
     lastReason = reason;
     const wait = Math.min(config.standalone.retrySec * 1000, signal.deadline - Date.now());
     if (wait > 0) await sleep(wait);
   }
   if (!signal.done) {
-    finishSignal(store, signal, lastReason);
+    finish(signal, lastReason);
     log("signal", `Signal ${signal.mint.slice(0, 8)} expired: ${lastReason}`);
   }
 }
@@ -90,11 +121,11 @@ async function attemptEntry(signal) {
   const attempt = store.data.attempts[mint];
   // One attempt chain per mint; bounded retries only for temporary failures.
   if (attempt && ["entered", "proposed", "submitting"].includes(attempt.status)) {
-    finishSignal(store, signal, `mint already attempted (${attempt.status})`);
+    finish(signal, `mint already attempted (${attempt.status})`);
     return null;
   }
   if (attempt?.status === "failed" && (attempt.failures ?? 0) >= 2) {
-    finishSignal(store, signal, "deploy failed repeatedly");
+    finish(signal, "deploy failed repeatedly");
     return null;
   }
 
@@ -102,7 +133,7 @@ async function attemptEntry(signal) {
   const positions = await getMyPositions({ force: true }).catch(() => null);
   if (!positions || positions.error || !Array.isArray(positions.positions)) return "position read unavailable";
   if (positions.positions.length >= config.risk.maxPositions) {
-    finishSignal(store, signal, "portfolio full");
+    finish(signal, "portfolio full");
     return null;
   }
 
@@ -115,29 +146,49 @@ async function attemptEntry(signal) {
   }
   if (!screened.pass) {
     if (screened.terminal) {
-      finishSignal(store, signal, `blocked: ${screened.reason}`);
+      finish(signal, `blocked: ${screened.reason}`);
       return null;
     }
     return screened.reason;
   }
 
-  const gate = await finalRecheck(signal, screened);
-  if (gate) return gate;
-
-  const balances = await getWalletBalances({ force: true, nativeOnly: true });
-  if (balances.error || !Number.isFinite(balances.sol)) return "balance read unavailable";
-  const amountY = computeDeployAmount(balances.sol);
-  if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) {
-    finishSignal(store, signal, "insufficient spendable SOL");
+  const outcome = await enterCandidate({
+    mint, screened, signal,
+    wallets: signal.events.map(e => e.wallet),
+    label: `${signal.events.length}-wallet convergence`,
+  });
+  if (outcome.ok) {
+    finish(signal, outcome.status === "proposed" ? "shadow proposal recorded" : "entered");
     return null;
   }
+  if (outcome.terminal) {
+    finish(signal, outcome.reason);
+    return null;
+  }
+  return outcome.reason;
+}
+
+// Shared, source-agnostic entry: final recheck → sizing → checkpoint →
+// deploy (with the pre-submit recheck) → attempt bookkeeping.
+// Returns { ok: true, status } | { ok: false, reason, terminal? }.
+async function enterCandidate({ mint, screened, signal = null, wallets = [], label }) {
+  const attempt = store.data.attempts[mint];
+  const gate = await finalRecheck(signal, screened);
+  if (gate) return { ok: false, reason: gate };
+
+  const balances = await getWalletBalances({ force: true, nativeOnly: true });
+  if (balances.error || !Number.isFinite(balances.sol)) return { ok: false, reason: "balance read unavailable" };
+  if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) {
+    return { ok: false, reason: "insufficient spendable SOL", terminal: true };
+  }
+  const amountY = computeDeployAmount(balances.sol);
 
   const pool = screened.pool;
   const binsBelow = computeBinsBelow(pool.volatility);
   // Checkpoint before building anything: a crash mid-sequence leaves a
   // recovery pointer instead of a silent duplicate-entry risk.
   store.data.attempts[mint] = {
-    at: Date.now(), mint, pool: pool.pool_address, wallets: signal.events.map(e => e.wallet),
+    at: Date.now(), mint, pool: pool.pool_address, wallets, source: signal ? "wallet" : "scan",
     status: "submitting", failures: attempt?.failures ?? 0, position: null, txs: [],
   };
   store.save();
@@ -145,6 +196,7 @@ async function attemptEntry(signal) {
   let submitted = 0;
   const result = await executeTool("deploy_position", {
     pool_address: pool.pool_address,
+    base_mint: mint, // enables the executor's one-position-per-token guard
     amount_y: amountY,
     bins_below: binsBelow,
     before_submit: async () => {
@@ -169,31 +221,32 @@ async function attemptEntry(signal) {
     record.txs = result.txs ?? [];
     record.amountSol = amountY;
     store.save();
-    finishSignal(store, signal, record.status === "proposed" ? "shadow proposal recorded" : "entered");
-    const label = result.dry_run ? "[SHADOW] Would deploy" : "Deployed";
-    log("entry", `${label} ${amountY} SOL → pool ${pool.pool_address.slice(0, 8)} mint ${mint.slice(0, 8)} (${binsBelow} bins below, ${signal.events.length}-wallet convergence)`);
-    void notify(`${result.dry_run ? "🕯️ Shadow proposal" : "✅ Entry"}: ${amountY} SOL → ${pool.pool_address.slice(0, 8)} (mint ${mint.slice(0, 8)}, ${signal.events.length} wallets)`);
-    return null;
+    const tag = result.dry_run ? "[SHADOW] Would deploy" : "Deployed";
+    log("entry", `${tag} ${amountY} SOL → pool ${pool.pool_address.slice(0, 8)} mint ${mint.slice(0, 8)} (${binsBelow} bins below, ${label})`);
+    void notify(`${result.dry_run ? "🕯️ Shadow proposal" : "✅ Entry"}: ${amountY} SOL → ${pool.pool_address.slice(0, 8)} (mint ${mint.slice(0, 8)}, ${label})`);
+    return { ok: true, status: record.status };
   }
 
   record.status = "failed";
   record.failures = (record.failures ?? 0) + 1;
   record.error = result?.error || result?.reason || "unknown";
-  if (Array.isArray(record.txs) && record.txs.length > 0) record.note = "transaction submitted before failure — outcome uncertain";
+  if (record.position && process.env.DRY_RUN !== "true") record.note = "position keypair was prepared — check on-chain for a partial entry";
   store.save();
-  return `deploy failed (${record.error})`;
+  return { ok: false, reason: `deploy failed (${record.error})` };
 }
 
-// Immediate pre-entry conditions: the triggering wallets still hold their
-// exposure, the market has not run away since screening, and spendable funds
-// cover the entry. Returns null when everything holds, else the reason.
+// Immediate pre-entry conditions: for wallet-triggered entries the triggering
+// wallets still hold their exposure; for every entry the market has not run
+// away since screening and spendable funds cover it. Null = all hold.
 async function finalRecheck(signal, screened) {
-  let present = 0;
-  for (const e of signal.events) {
-    try { if (await exposureStillPresent(e)) present++; } catch { /* unreadable position = not confirmed */ }
-  }
-  if (present < config.standalone.walletThreshold) {
-    return `wallet exposure gone (${present}/${signal.events.length} remain)`;
+  if (signal) {
+    let present = 0;
+    for (const e of signal.events) {
+      try { if (await exposureStillPresent(e)) present++; } catch { /* unreadable position = not confirmed */ }
+    }
+    if (present < config.standalone.walletThreshold) {
+      return `wallet exposure gone (${present}/${signal.events.length} remain)`;
+    }
   }
   try {
     const fresh = await poolDetail(screened.pool.pool_address);
@@ -209,6 +262,61 @@ async function finalRecheck(signal, screened) {
   if (balances.error || !Number.isFinite(balances.sol)) return "balance read unavailable";
   if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) return "insufficient spendable SOL";
   return null;
+}
+
+// ─── Scanner entries (primary source) ──────────────────────────────────────
+
+// One scan pass: discover → rank (wallet-boosted) → deep screen → enter the
+// first candidate that passes. Smart wallets are optional support.
+export async function scanCycle({ dryRunOnly = false } = {}) {
+  if (!config.scanner.enabled || scanBusy || shuttingDown) return null;
+  scanBusy = true;
+  try {
+    return await serializeEntry(async () => {
+      scanStats.runs++;
+      const positions = await getMyPositions({ force: true }).catch(() => null);
+      if (!positions || positions.error || !Array.isArray(positions.positions)) {
+        return (scanStats.last = "position read unavailable");
+      }
+      if (positions.positions.length >= config.risk.maxPositions) {
+        return (scanStats.last = `portfolio full (${positions.positions.length}/${config.risk.maxPositions})`);
+      }
+      const balances = await getWalletBalances({ force: true, nativeOnly: true });
+      if (balances.error || !Number.isFinite(balances.sol)) return (scanStats.last = "balance read unavailable");
+      if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) {
+        return (scanStats.last = `insufficient SOL (${balances.sol.toFixed(3)})`);
+      }
+
+      const scan = await scanOnce({
+        events: store.data.events,
+        heldPools: new Set(positions.positions.map(p => p.pool)),
+        heldMints: new Set(positions.positions.map(p => p.base_mint).filter(Boolean)),
+        attempts: store.data.attempts,
+      });
+      if (!scan.candidate) {
+        const top = scan.rejected.slice(-3).map(r => r.reason).join("; ");
+        log("scan", `No entry — ${scan.considered} pools discovered, ${scan.ranked} ranked${top ? ` (latest rejects: ${top})` : ""}`);
+        return (scanStats.last = "no eligible candidate");
+      }
+      const c = scan.candidate;
+      log("scan", `Candidate ${c.mint.slice(0, 8)} pool ${c.pool_address.slice(0, 8)} score=${c.score.toFixed(3)} wallet_support=${c.support}`);
+      if (dryRunOnly) return (scanStats.last = "candidate found (read-only)");
+      const outcome = await enterCandidate({
+        mint: c.mint, screened: c.screened, signal: null,
+        wallets: [],
+        label: c.support > 0 ? `scanner, ${c.support} wallet(s) support` : "scanner",
+      });
+      if (outcome.ok) scanStats.entries++;
+      else log("scan", `Entry not made for ${c.mint.slice(0, 8)}: ${outcome.reason}`);
+      return (scanStats.last = outcome.ok ? outcome.status : outcome.reason);
+    });
+  } catch (e) {
+    log("scan_error", `Scan failed: ${e.message}`);
+    scanStats.last = `error: ${e.message}`;
+    return null;
+  } finally {
+    scanBusy = false;
+  }
 }
 
 // ─── Exits (deterministic, no LLM) ──────────────────────────────────────────
@@ -299,7 +407,7 @@ function startHeartbeat() {
     const active = Object.values(store.data.signals).filter(s => !s.done).length;
     const pending = Object.keys(store.data.pending).length;
     const lag = stats.lastLagMs != null ? `${(stats.lastLagMs / 1000).toFixed(1)}s` : "n/a";
-    log("heartbeat", `mode=${config.standalone.shadow ? "shadow" : "live"} | monitor tx=${stats.transactions ?? 0} entries=${stats.entries ?? 0} lag=${lag} pending=${pending} errors=${stats.errors ?? 0} | signals active=${active} queued=${signalQueue.length}`);
+    log("heartbeat", `mode=${config.standalone.shadow ? "shadow" : "live"} | scan runs=${scanStats.runs} entries=${scanStats.entries} last=${scanStats.last ?? "n/a"} | wallets=${lpWalletCount()} monitor tx=${stats.transactions ?? 0} entries=${stats.entries ?? 0} lag=${lag} pending=${pending} errors=${stats.errors ?? 0} | signals active=${active} queued=${signalQueue.length}`);
     store.prune();
     store.save();
   }, 60_000);
@@ -335,7 +443,7 @@ export async function startStandalone() {
   if (!config.standalone.monitorRpcUrl) throw new Error("Standalone requires RPC_URL or MONITOR_RPC_URL");
   acquireLock();
 
-  store = new MonitorStore();
+  store = new MonitorStore(undefined, { eventRetentionMs: config.scanner.walletBoostWindowMin * 60_000 });
   for (const [mint, attempt] of Object.entries(store.data.attempts)) {
     if (attempt.status === "submitting") {
       log("runtime_warn", `Mint ${mint.slice(0, 8)} was mid-submit at shutdown (position ${attempt.position ?? "unknown"}, txs ${attempt.txs?.length ?? 0}) — reconcile on-chain before re-enabling entries`);
@@ -343,27 +451,44 @@ export async function startStandalone() {
   }
 
   monitor = new WalletMonitor(store, config.standalone, { onSignal });
-  log("runtime", `Standalone starting — ${config.standalone.shadow ? "SHADOW MODE (proposals recorded, nothing submitted)" : "LIVE MODE"} | threshold=${config.standalone.walletThreshold} wallets / ${config.standalone.windowSec}s window | screening deadline=${config.standalone.screeningDeadlineSec}s`);
-
-  await monitor.start();
-  if (!monitor.healthy()) {
-    log("runtime_warn", "Monitor baseline incomplete — wallets without a portfolio baseline produce no signals until reconciliation succeeds");
+  const walletCount = lpWalletCount();
+  log("runtime", `Standalone starting — ${config.standalone.shadow ? "SHADOW MODE (proposals recorded, nothing submitted)" : "LIVE MODE"} | scanner=${config.scanner.enabled ? `every ${config.scanner.intervalMin}m` : "OFF"} | smart wallets=${walletCount} (support signal${config.scanner.walletFastEntry ? ", fast entry on" : ", boost only"})`);
+  if (!config.scanner.enabled && walletCount === 0) {
+    log("runtime_warn", "Scanner is OFF and no smart wallets are configured — the bot has no entry source (exits still run)");
   }
 
-  // Entries come only from signals; exits run on their own cadences.
+  // The monitor runs even with zero wallets so wallets added later (CLI or
+  // Telegram) are picked up by its reconcile loop without a restart.
+  try {
+    await monitor.start();
+    if (walletCount > 0 && !monitor.healthy()) {
+      log("runtime_warn", "Monitor baseline incomplete — wallet support signals resume once reconciliation succeeds");
+    } else if (walletCount === 0) {
+      log("runtime", "No smart wallets configured — running on the scanner alone");
+    }
+  } catch (e) {
+    // Wallet support is optional: a monitor failure must not stop scanning or exits.
+    log("runtime_warn", `Wallet monitor failed to start (${e.message}) — continuing without wallet support`);
+  }
+
+  // Entries: scanner on its cadence (+ wallet fast entries); exits on their own.
   timers.manage = setInterval(() => { void manageOnce(); }, Math.max(1, config.schedule.managementIntervalMin) * 60_000);
+  if (config.scanner.enabled) {
+    timers.scan = setInterval(() => { void scanCycle(); }, Math.max(1, config.scanner.intervalMin) * 60_000);
+    setTimeout(() => { void scanCycle(); }, 15_000); // first pass after startup settles
+  }
   startPnlPoller();
   startHeartbeat();
   void manageOnce();
   stopAdmin = startAdmin({
     monitor,
     activeSignals: () => Object.values(store.data.signals).filter(s => !s.done).length,
+    scanStatus: () => ({ ...scanStats, enabled: config.scanner.enabled, intervalMin: config.scanner.intervalMin }),
   });
 
-  const trackedWallets = Object.keys(store.data.wallets).length;
-  void notify(`🤖 Meridian started — ${config.standalone.shadow ? "SHADOW (nothing submitted)" : "LIVE"}\n${trackedWallets} wallet(s) monitored | trigger: ${config.standalone.walletThreshold} within ${config.standalone.windowSec}s | exits: ${config.pnl.pollIntervalSec}s poller`);
+  void notify(`🤖 Meridian started — ${config.standalone.shadow ? "SHADOW (nothing submitted)" : "LIVE"}\nScanner: ${config.scanner.enabled ? `every ${config.scanner.intervalMin}m` : "OFF"} | smart wallets: ${walletCount} (support) | exits: ${config.pnl.pollIntervalSec}s poller`);
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
-  log("runtime", `Running — exits every ${config.schedule.managementIntervalMin}m + ${config.pnl.pollIntervalSec}s poller; waiting for wallet convergence`);
+  log("runtime", `Running — exits every ${config.schedule.managementIntervalMin}m + ${config.pnl.pollIntervalSec}s poller; entries from scanner${walletCount ? " + wallet support" : ""}`);
 }

@@ -13,6 +13,7 @@ import { decodeEvents, transactionEntries } from "../standalone/events.js";
 import { aggregateTokenAccounts } from "../standalone/balances.js";
 import { rejectToken, rejectPool } from "../standalone/screening.js";
 import { withWalletLock } from "../standalone/transactions.js";
+import { rankCandidates, walletSupport, scoreCandidate, scanOnce } from "../standalone/scanner.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 
 const options = {
@@ -272,6 +273,48 @@ console.log("\n[8] deterministic rules");
   let threw = false;
   try { computeBinsBelow(null); } catch { threw = true; }
   check("unknown volatility refuses to deploy", threw);
+}
+
+console.log("\n[9] scanner — wallets are support, never a gate");
+{
+  const now = Date.now();
+  const SOL = config.tokens.SOL;
+  const M1 = "MintAAAA1111111111111111111111111111111111", M2 = "MintBBBB2222222222222222222222222222222222", M3 = "MintCCCC3333333333333333333333333333333333";
+  const row = (mint, address, ratio, extra = {}) => ({
+    pool_address: address, pool_type: "dlmm", is_blacklisted: false, pool_price: 0.001, volatility: 0,
+    tvl: 50_000, active_tvl: 40_000, volume: 10_000, fee_active_tvl_ratio: ratio, dlmm_params: { bin_step: 100 },
+    token_x: { address: mint, warnings: [] }, token_y: { address: SOL, warnings: [], organic_score: 90 }, ...extra,
+  });
+  const pools = [row(M1, POOL_A, 0.30), row(M2, POOL_B, 0.20), row(M3, "Po03CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", 0.10, { tvl: 5 })];
+  const scan = { walletBoostWindowMin: 60, walletBoostPerWallet: 0.5, walletBoostMax: 1, deepScreenCount: 5 };
+  const standalone = { minDepositSol: 0.1, walletGroups: {} };
+  const base = { now, scan, standalone, screening: config.screening, isMintBlocked: () => false, isPoolBlocked: () => false };
+
+  const noWallets = rankCandidates(pools, { ...base, events: [] });
+  check("no smart wallets: candidates still rank", noWallets.ranked.length === 2 && noWallets.ranked[0].mint === M1 && noWallets.ranked[0].support === 0);
+  check("threshold failures are rejected", noWallets.rejected.some(r => r.mint === M3));
+
+  const events = [
+    { mint: M2, wallet: W1, at: now - 5 * 60_000, depositSol: 1 },
+    { mint: M2, wallet: W2, at: now - 10 * 60_000, depositSol: 2 },
+    { mint: M2, wallet: W3, at: now - 2 * 3600_000, depositSol: 2 },   // outside window
+    { mint: M2, wallet: W3, at: now - 60_000, depositSol: 0.01 },      // dust
+  ];
+  check("wallet support counts distinct recent meaningful deposits", walletSupport(events, M2, { windowMin: 60, minDepositSol: 0.1 }, now) === 2);
+  check("wallet groups collapse to one supporter", walletSupport(events, M2, { windowMin: 60, minDepositSol: 0.1, walletGroups: { [W1]: "op", [W2]: "op" } }, now) === 1);
+  const boosted = rankCandidates(pools, { ...base, events });
+  check("wallet support boosts ranking (capped)", boosted.ranked[0].mint === M2 && Math.abs(boosted.ranked[0].score - 0.40) < 1e-9);
+  check("boost is capped by walletBoostMax", scoreCandidate({ fee_active_tvl_ratio: 0.1 }, 10, scan) === 0.2);
+
+  const held = rankCandidates(pools, { ...base, heldMints: new Set([M1]), attempts: { [M2]: { status: "entered" } } });
+  check("held tokens and attempted mints are excluded", held.ranked.length === 0);
+
+  const screened = [];
+  const result = await scanOnce({ ...base, events: [] }, {
+    discover: async () => pools,
+    screen: async (mint, { poolAddress }) => { screened.push(mint); return mint === M1 ? { pass: false, reason: "audit" } : { pass: true, pool: { pool_address: poolAddress, volatility: 2 } }; },
+  });
+  check("deep screen falls through to the next candidate", result.candidate?.mint === M2 && screened.join() === `${M1},${M2}`);
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
