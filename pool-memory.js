@@ -38,9 +38,15 @@ function save(data) {
   fs.writeFileSync(POOL_MEMORY_FILE, JSON.stringify(data, null, 2));
 }
 
-function isOorCloseReason(reason) {
+// Only OOR-LEFT closes (price fell below the range, position ended as token)
+// count toward the repeated-OOR cooldown. OOR-right closes (price pumped above
+// the range, position is all SOL) are usually winners and never count.
+// Legacy reasons: bare "OOR" was the above-range rule → excluded; the old
+// "Out of range for Xm" could be either side → still counted (conservative).
+export function isOorCloseReason(reason) {
   const text = String(reason || "").trim().toLowerCase();
-  return text === "oor" || text.includes("out of range") || text.includes("oor");
+  if (!text || text === "oor" || text.includes("oor right") || text.includes("above range")) return false;
+  return text.includes("oor left") || text.includes("out of range") || text.includes("oor");
 }
 
 function isAdjustedWinRateExcludedReason(reason) {

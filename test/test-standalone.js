@@ -16,6 +16,7 @@ import { withWalletLock } from "../standalone/transactions.js";
 import { rankCandidates, walletSupport, scoreCandidate, scanOnce } from "../standalone/scanner.js";
 import { assessEntry, normalizeCandles, priceChangeFromCandles, checkEntry } from "../standalone/entry-filter.js";
 import { oorSide } from "../state.js";
+import { isOorCloseReason } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 
 const options = {
@@ -274,6 +275,10 @@ console.log("\n[8] deterministic rules");
   check("oorSide classifies left/right/in/unknown",
     oorSide({ lower_bin: 10, upper_bin: 20, active_bin: 5 }) === "left" && oorSide({ lower_bin: 10, upper_bin: 20, active_bin: 25 }) === "right"
     && oorSide({ lower_bin: 10, upper_bin: 20, active_bin: 15 }) === null && oorSide({ in_range: false }) === "unknown");
+  check("OOR cooldown counts only OOR-left closes",
+    isOorCloseReason("OOR left: out of range for 31m (limit: 30m)") && !isOorCloseReason("OOR right: above range for 60m")
+    && !isOorCloseReason("OOR") && !isOorCloseReason("pumped far above range") && !isOorCloseReason("stop loss")
+    && isOorCloseReason("Out of range for 45m (limit: 30m)"));
   check("Jupiter referral fee defaults to 0", config.jupiter.referralFeeBps === 0 || process.env.JUPITER_REFERRAL_FEE_BPS != null);
   check("suspect PnL never closes on PnL rules", getDeterministicCloseRule(pos({ pnl_pct: -95, pnl_pct_suspicious: true }), mgmt) === null);
 
