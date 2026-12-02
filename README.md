@@ -10,6 +10,12 @@ Deterministic Meteora DLMM bot for Solana (branch `op-xllm`). A pool scanner fin
 4. Recheck price movement, balances (and, for wallet entries, wallet exposure) right before signing.
 5. Monitor positions independently and execute rule-based closes and fee claims.
 
+### op-xllm rules
+
+- **Entry filter** (`entryFilterEnabled`, default on): from the pool's 5m candles, no entry when the price fell ≥ `entryMaxDrop1hPct` (10%) in the last hour, or a 15m dump is live (`entryBlockOnDump`: ≥ `dumpPriceDropPct` with heavy red candles, or ≥ 2× that alone). Applied in the scanner (falls through to the next candidate) and in the pre-submit recheck. Fail-open without candle data. Check a pool with `node cli.js entry-check --pool ADDRESS`.
+- **Out of range**: OOR left (price below the range, position is all token) closes after `outOfRangeWaitMinutes` (30). OOR right (price above the range, all SOL) closes on a timer only, `oorRightWaitMinutes` (60); there is no bin-distance close.
+- **Jupiter referral**: 0 bps by default. A referral is only attached when `JUPITER_REFERRAL_ACCOUNT` and a positive `JUPITER_REFERRAL_FEE_BPS` are both set in the environment.
+
 Shadow mode is the default and forces `DRY_RUN=true` for all transaction paths. It records proposals without submitting them. Read [user-config.example.json](user-config.example.json) for supported settings. Monitoring and screening implementation details are in [standalone/](standalone/).
 
 ## Setup

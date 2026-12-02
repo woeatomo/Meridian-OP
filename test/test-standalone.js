@@ -14,6 +14,8 @@ import { aggregateTokenAccounts } from "../standalone/balances.js";
 import { rejectToken, rejectPool } from "../standalone/screening.js";
 import { withWalletLock } from "../standalone/transactions.js";
 import { rankCandidates, walletSupport, scoreCandidate, scanOnce } from "../standalone/scanner.js";
+import { assessEntry, normalizeCandles, priceChangeFromCandles, checkEntry } from "../standalone/entry-filter.js";
+import { oorSide } from "../state.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 
 const options = {
@@ -264,7 +266,15 @@ console.log("\n[8] deterministic rules");
   const mgmt = { ...config.management };
   check("stop loss closes", getDeterministicCloseRule(pos({ pnl_pct: -60 }), mgmt)?.rule === 1);
   check("take profit closes", getDeterministicCloseRule(pos({ pnl_pct: 10 }), mgmt)?.rule === 2);
-  check("pumped far above range closes", getDeterministicCloseRule(pos({ active_bin: 130 }), mgmt)?.rule === 3);
+  const right = { lower_bin: 31, upper_bin: 100, active_bin: 130 };
+  check("OOR right: no close before the timer, however far above", getDeterministicCloseRule(pos({ ...right, minutes_out_of_range: 59 }), { ...mgmt, oorRightWaitMinutes: 60 }) === null);
+  check("OOR right: closes on the timer", getDeterministicCloseRule(pos({ ...right, minutes_out_of_range: 60 }), { ...mgmt, oorRightWaitMinutes: 60 })?.rule === 4);
+  check("OOR right default timer is 60 minutes", config.management.oorRightWaitMinutes === 60);
+  check("OOR left is never closed by the right-side rule", getDeterministicCloseRule(pos({ lower_bin: 31, upper_bin: 100, active_bin: 20, minutes_out_of_range: 999 }), mgmt) === null);
+  check("oorSide classifies left/right/in/unknown",
+    oorSide({ lower_bin: 10, upper_bin: 20, active_bin: 5 }) === "left" && oorSide({ lower_bin: 10, upper_bin: 20, active_bin: 25 }) === "right"
+    && oorSide({ lower_bin: 10, upper_bin: 20, active_bin: 15 }) === null && oorSide({ in_range: false }) === "unknown");
+  check("Jupiter referral fee defaults to 0", config.jupiter.referralFeeBps === 0 || process.env.JUPITER_REFERRAL_FEE_BPS != null);
   check("suspect PnL never closes on PnL rules", getDeterministicCloseRule(pos({ pnl_pct: -95, pnl_pct_suspicious: true }), mgmt) === null);
 
   const lo = config.strategy.minBinsBelow, hi = config.strategy.maxBinsBelow;
@@ -312,9 +322,49 @@ console.log("\n[9] scanner — wallets are support, never a gate");
   const screened = [];
   const result = await scanOnce({ ...base, events: [] }, {
     discover: async () => pools,
+    entryCheck: async () => ({ block: false }),
     screen: async (mint, { poolAddress }) => { screened.push(mint); return mint === M1 ? { pass: false, reason: "audit" } : { pass: true, pool: { pool_address: poolAddress, volatility: 2 } }; },
   });
   check("deep screen falls through to the next candidate", result.candidate?.mint === M2 && screened.join() === `${M1},${M2}`);
+}
+
+console.log("\n[10] entry filter — no buying into a falling token");
+{
+  const on = { enabled: true, maxDrop1hPct: 10, blockOnDump: true, dumpPriceDropPct: 5, dumpRedCandles: 3, dumpVolumeMult: 2 };
+  const series = closes => closes.map((close, i) => ({ ts: i, open: i ? closes[i - 1] : close, close, volume: 100 }));
+  const flat = series(Array(12).fill(1));
+  const slide = series([1, 0.99, 0.98, 0.97, 0.96, 0.95, 0.94, 0.93, 0.92, 0.91, 0.90, 0.88]);
+  const crash = series([1, 1, 1, 1, 1, 1, 1, 1, 1, 0.97, 0.93, 0.88]);
+  const dumpRed = crash.map((c, i) => i >= 9 ? { ...c, volume: 500 } : c);
+  const mild = series([1, 1, 1, 1, 1, 1, 1, 1, 1, 0.99, 0.97, 0.94]).map((c, i) => i >= 9 ? { ...c, volume: 500 } : c);
+
+  check("flat market passes", assessEntry(flat, on).block === false);
+  check("1h slide beyond limit blocks", assessEntry(slide, on).block === true && /1h/.test(assessEntry(slide, on).reason));
+  check("fast 15m dump blocks even without volume", assessEntry(crash, { ...on, maxDrop1hPct: 50 }).block === true);
+  check("15m drop + heavy red candles blocks", assessEntry(mild, { ...on, maxDrop1hPct: 50 }).block === true && assessEntry(mild, { ...on, maxDrop1hPct: 50 }).red_candles);
+  check("blockOnDump off ignores the 15m dump", assessEntry(dumpRed, { ...on, maxDrop1hPct: 50, blockOnDump: false }).block === false);
+  check("disabled filter never blocks", assessEntry(slide, { ...on, enabled: false }).block === false);
+  check("missing candles fail open", assessEntry(null, on).block === false && assessEntry(flat.slice(0, 2), on).block === false);
+  check("1h change computed from candles", priceChangeFromCandles(slide, 60) === -12);
+  check("OHLCV array/object shapes normalize", normalizeCandles({ data: [[2, 1, 0, 0, 1.1, 5], [1, 1, 0, 0, 1, 5]] })[0].ts === 1
+    && normalizeCandles([{ timestamp: 1, o: 1, c: 2, v: 3 }])[0].close === 2);
+  const threw = await checkEntry("pool", { cfg: on, getCandles: async () => { throw new Error("down"); } });
+  check("candle fetch failure fails open", threw.block === false);
+
+  const SOL = config.tokens.SOL;
+  const row = (mint, address, ratio) => ({
+    pool_address: address, pool_type: "dlmm", is_blacklisted: false, pool_price: 0.001, volatility: 0,
+    tvl: 50_000, active_tvl: 40_000, volume: 10_000, fee_active_tvl_ratio: ratio, dlmm_params: { bin_step: 100 },
+    token_x: { address: mint, warnings: [] }, token_y: { address: SOL, warnings: [], organic_score: 90 },
+  });
+  const A = "MintDDDD4444444444444444444444444444444444", B = "MintEEEE5555555555555555555555555555555555";
+  const res = await scanOnce({ now: Date.now(), screening: config.screening, isMintBlocked: () => false, isPoolBlocked: () => false,
+    scan: { walletBoostWindowMin: 60, walletBoostPerWallet: 0.25, walletBoostMax: 1 }, standalone: { minDepositSol: 0.1, walletGroups: {} } }, {
+    discover: async () => [row(A, POOL_A, 0.5), row(B, POOL_B, 0.2)],
+    screen: async (mint, { poolAddress }) => ({ pass: true, pool: { pool_address: poolAddress, volatility: 2 } }),
+    entryCheck: async pool => pool === POOL_A ? { block: true, reason: "entry filter: dump" } : { block: false },
+  });
+  check("scanner skips a dumping pool and takes the next", res.candidate?.mint === B && res.rejected.some(r => r.reason === "entry filter: dump"));
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);

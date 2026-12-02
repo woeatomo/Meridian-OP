@@ -5,7 +5,8 @@
 //     already held, already attempted)
 //   → score (fee/active-TVL, boosted by recent smart-wallet deposits)
 //   → deep screen the top N in score order (screenMint: Jupiter audit,
-//     on-chain mint checks, 30m volatility) — the first pass wins.
+//     on-chain mint checks, 30m volatility) + entry filter (no falling
+//     token) — the first pass wins.
 //
 // Smart wallets never gate an entry here: a candidate with zero wallet
 // support is eligible; wallet support only moves it up the ranking.
@@ -13,6 +14,7 @@
 import { config } from '../config.js';
 import { fetchJson } from './rpc.js';
 import { rejectPool, screenMint } from './screening.js';
+import { checkEntry } from './entry-filter.js';
 import { isBlacklisted } from '../token-blacklist.js';
 import { isBaseMintOnCooldown, isPoolOnCooldown } from '../pool-memory.js';
 
@@ -125,7 +127,7 @@ export function rankCandidates(pools, {
  * One read-only scan. Never deploys. Returns
  * { candidate: { mint, pool_address, support, score, screened } | null, considered, rejected[] }.
  */
-export async function scanOnce(context = {}, { discover = discoverPools, screen = screenMint } = {}) {
+export async function scanOnce(context = {}, { discover = discoverPools, screen = screenMint, entryCheck = checkEntry } = {}) {
   const pools = await discover();
   const { ranked, rejected } = rankCandidates(pools, context);
   const limit = Math.max(1, config.scanner.deepScreenCount);
@@ -139,6 +141,11 @@ export async function scanOnce(context = {}, { discover = discoverPools, screen 
     }
     if (!screened.pass) {
       rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: screened.reason });
+      continue;
+    }
+    const filter = await entryCheck(c.pool.pool_address);
+    if (filter.block) {
+      rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: filter.reason });
       continue;
     }
     return {

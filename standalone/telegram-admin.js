@@ -57,6 +57,17 @@ const SECTIONS = [
     ],
   },
   {
+    id: "entryfilter", title: "📉 Entry filter", desc: "Block entries into a falling token (5m candles, fail-open)",
+    settings: [
+      { k: "entryFilterEnabled", path: ["entryFilter", "enabled"], type: "bool" },
+      { k: "entryMaxDrop1hPct", path: ["entryFilter", "maxDrop1hPct"], type: "float", min: 0, max: 100, unit: "%" },
+      { k: "entryBlockOnDump", path: ["entryFilter", "blockOnDump"], type: "bool" },
+      { k: "dumpPriceDropPct", path: ["entryFilter", "dumpPriceDropPct"], type: "float", min: 0.1, max: 100, unit: "%" },
+      { k: "dumpRedCandles", path: ["entryFilter", "dumpRedCandles"], type: "int", min: 1, max: 12 },
+      { k: "dumpVolumeMult", path: ["entryFilter", "dumpVolumeMult"], type: "float", min: 1, max: 20 },
+    ],
+  },
+  {
     id: "screening", title: "🛡 Screening", desc: "Token & pool filters (per triggered mint)",
     settings: [
       { k: "timeframe", path: ["screening", "timeframe"], type: "enum", options: ["5m", "30m", "1h", "2h", "4h", "12h", "24h"] },
@@ -108,8 +119,8 @@ const SECTIONS = [
       { k: "trailingTakeProfit", path: ["management", "trailingTakeProfit"], type: "bool" },
       { k: "trailingTriggerPct", path: ["management", "trailingTriggerPct"], type: "float", min: 0.1, max: 1000, unit: "%" },
       { k: "trailingDropPct", path: ["management", "trailingDropPct"], type: "float", min: 0.1, max: 100, unit: "%" },
-      { k: "outOfRangeBinsToClose", path: ["management", "outOfRangeBinsToClose"], type: "int", min: 0, max: 500 },
-      { k: "outOfRangeWaitMinutes", path: ["management", "outOfRangeWaitMinutes"], type: "int", min: 0, max: 10_000, unit: "min" },
+      { k: "outOfRangeWaitMinutes", path: ["management", "outOfRangeWaitMinutes"], type: "int", min: 0, max: 10_000, unit: "min", label: "OOR left wait" },
+      { k: "oorRightWaitMinutes", path: ["management", "oorRightWaitMinutes"], type: "int", min: 0, max: 10_000, unit: "min", label: "OOR right wait" },
       { k: "minClaimAmount", path: ["management", "minClaimAmount"], type: "float", min: 0, max: 1000, unit: "$" },
       { k: "minFeePerTvl24h", path: ["management", "minFeePerTvl24h"], type: "float", min: 0, max: 1000, unit: "%" },
       { k: "oorCooldownTriggerCount", path: ["management", "oorCooldownTriggerCount"], type: "int", min: 1, max: 100 },

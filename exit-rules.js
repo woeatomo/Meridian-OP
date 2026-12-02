@@ -2,7 +2,7 @@
 
 import { config } from "./config.js";
 import { log } from "./logger.js";
-import { getTrackedPosition } from "./state.js";
+import { getTrackedPosition, oorSide } from "./state.js";
 
 /**
  * Rule-based close decision for a position (stop loss, take profit, range
@@ -28,25 +28,18 @@ export function getDeterministicCloseRule(position, managementConfig) {
   if (!pnlSuspect && position.pnl_pct != null && position.pnl_pct >= managementConfig.takeProfitPct) {
     return { action: "CLOSE", rule: 2, reason: "take profit" };
   }
+  // Rule 4 — OOR right: timer only (no bin-distance close). OOR left is
+  // handled in state.js#updatePnlAndCheckExits with outOfRangeWaitMinutes.
   if (
-    position.active_bin != null &&
-    position.upper_bin != null &&
-    position.active_bin > position.upper_bin + managementConfig.outOfRangeBinsToClose
+    oorSide(position) === "right" &&
+    (position.minutes_out_of_range ?? 0) >= (managementConfig.oorRightWaitMinutes ?? 60)
   ) {
-    return { action: "CLOSE", rule: 3, reason: "pumped far above range" };
-  }
-  if (
-    position.active_bin != null &&
-    position.upper_bin != null &&
-    position.active_bin > position.upper_bin &&
-    (position.minutes_out_of_range ?? 0) >= managementConfig.outOfRangeWaitMinutes
-  ) {
-    return { action: "CLOSE", rule: 4, reason: "OOR" };
+    return { action: "CLOSE", rule: 4, reason: `OOR right: above range for ${position.minutes_out_of_range}m` };
   }
   if (
     position.fee_per_tvl_24h != null &&
     position.fee_per_tvl_24h < managementConfig.minFeePerTvl24h &&
-    (position.age_minutes ?? 0) >= 60
+    (position.age_minutes ?? 0) >= (managementConfig.minAgeBeforeYieldCheck ?? 60)
   ) {
     return { action: "CLOSE", rule: 5, reason: "low yield" };
   }

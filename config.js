@@ -81,6 +81,18 @@ export const config = {
     walletBoostPerWallet: Number(u.walletBoostPerWallet ?? 0.25),
     walletBoostMax: Number(u.walletBoostMax ?? 1),
   },
+  // ─── Entry filter: no buying into a falling token ───
+  // Single-sided SOL below the price buys the token as it falls. From the
+  // pool's 5m candles, refuse an entry when the price dropped ≥ maxDrop1hPct
+  // in the last hour, or a 15m dump is live. Fail-open without candle data.
+  entryFilter: {
+    enabled:          u.entryFilterEnabled  !== false,
+    maxDrop1hPct:     Number(u.entryMaxDrop1hPct ?? 10),
+    blockOnDump:      u.entryBlockOnDump    !== false,
+    dumpPriceDropPct: Number(u.dumpPriceDropPct  ?? 5),
+    dumpRedCandles:   Number(u.dumpRedCandles    ?? 3),
+    dumpVolumeMult:   Number(u.dumpVolumeMult    ?? 2),
+  },
   // ─── Risk Limits ─────────────────────────
   risk: {
     maxPositions:    u.maxPositions    ?? 3,
@@ -116,8 +128,10 @@ export const config = {
     autoSwapAfterClaim:    u.autoSwapAfterClaim    ?? false,
     autoSwapRetryAttempts: u.autoSwapRetryAttempts ?? 3,    // retries for base→SOL auto-swap on Jupiter failure
     autoSwapRetryDelayMs:  u.autoSwapRetryDelayMs  ?? 3000, // delay between auto-swap retries
-    outOfRangeBinsToClose: u.outOfRangeBinsToClose ?? 10,
+    // OOR left (price fell below the range — position is all token): close after this wait.
     outOfRangeWaitMinutes: u.outOfRangeWaitMinutes ?? 30,
+    // OOR right (price above the range — position is all SOL): timer only, no bin-distance rule.
+    oorRightWaitMinutes:   u.oorRightWaitMinutes   ?? 60,
     oorCooldownTriggerCount: u.oorCooldownTriggerCount ?? 3,
     oorCooldownHours:       u.oorCooldownHours       ?? 12,
     repeatDeployCooldownEnabled: u.repeatDeployCooldownEnabled ?? true,
@@ -179,14 +193,12 @@ export const config = {
   },
 
   jupiter: {
-    // Internal Jupiter Ultra settings; override by env only, do not expose in user-config.
+    // Internal Jupiter settings; override by env only, do not expose in user-config.
     apiKey: process.env.JUPITER_API_KEY ?? "",
-    referralAccount:
-      process.env.JUPITER_REFERRAL_ACCOUNT ??
-      "9MzhDUnq3KxecyPzvhguQMMPbooXQ3VAoCMPDnoijwey",
-    referralFeeBps: Number(
-      process.env.JUPITER_REFERRAL_FEE_BPS ?? 50,
-    ),
+    // No referral fee by default (op-xllm). A referral is only attached when
+    // both JUPITER_REFERRAL_ACCOUNT and a positive JUPITER_REFERRAL_FEE_BPS are set.
+    referralAccount: process.env.JUPITER_REFERRAL_ACCOUNT ?? "",
+    referralFeeBps: Number(process.env.JUPITER_REFERRAL_FEE_BPS ?? 0),
   },
 
 };

@@ -349,6 +349,21 @@ export function getStateSummary() {
 }
 
 /**
+ * Which side a position is out of range on. "left" = active bin below the
+ * range (price fell, position is all token); "right" = above (all SOL);
+ * "unknown" = reported OOR but bins unavailable; null = in range / unknown.
+ */
+export function oorSide(p) {
+  const active = p?.active_bin, lower = p?.lower_bin, upper = p?.upper_bin;
+  if (Number.isFinite(active) && Number.isFinite(lower) && Number.isFinite(upper)) {
+    if (active < lower) return "left";
+    if (active > upper) return "right";
+    return null;
+  }
+  return p?.in_range === false ? "unknown" : null;
+}
+
+/**
  * Check all exit conditions for a position (trailing TP, stop loss, OOR, low yield).
  * Updates peak_pnl_pct, trailing_active, and OOR state.
  * @param {string} position_address
@@ -407,13 +422,16 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
     }
   }
 
-  // ── Out of range too long ──────────────────────────────────────
-  if (pos.out_of_range_since) {
+  // ── Out of range too long — LEFT side only ─────────────────────
+  // OOR right (price above range, all SOL) is handled by the timer rule in
+  // exit-rules.js (oorRightWaitMinutes). Unknown side is treated as left.
+  const side = oorSide(positionData);
+  if (pos.out_of_range_since && (side === "left" || side === "unknown")) {
     const minutesOOR = Math.floor((Date.now() - new Date(pos.out_of_range_since).getTime()) / 60000);
     if (minutesOOR >= mgmtConfig.outOfRangeWaitMinutes) {
       return {
         action: "OUT_OF_RANGE",
-        reason: `Out of range for ${minutesOOR}m (limit: ${mgmtConfig.outOfRangeWaitMinutes}m)`,
+        reason: `OOR left: out of range for ${minutesOOR}m (limit: ${mgmtConfig.outOfRangeWaitMinutes}m)`,
       };
     }
   }

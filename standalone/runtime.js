@@ -18,6 +18,7 @@ import { MonitorStore, finishSignal } from "./store.js";
 import { WalletMonitor } from "./monitor.js";
 import { screenMint, poolDetail } from "./screening.js";
 import { scanOnce } from "./scanner.js";
+import { checkEntry } from "./entry-filter.js";
 import { listSmartWallets } from "../smart-wallets.js";
 import { exposureStillPresent } from "./events.js";
 import { getMyPositions } from "../tools/dlmm.js";
@@ -237,7 +238,8 @@ async function enterCandidate({ mint, screened, signal = null, wallets = [], lab
 
 // Immediate pre-entry conditions: for wallet-triggered entries the triggering
 // wallets still hold their exposure; for every entry the market has not run
-// away since screening and spendable funds cover it. Null = all hold.
+// away since screening, the entry filter sees no live dump, and spendable
+// funds cover it. Null = all hold.
 async function finalRecheck(signal, screened) {
   if (signal) {
     let present = 0;
@@ -258,6 +260,9 @@ async function finalRecheck(signal, screened) {
   } catch (e) {
     return `fresh pool read failed (${e.message})`;
   }
+  // No entry into a falling token (toggle: entryFilterEnabled; fail-open on missing candles).
+  const filter = await checkEntry(screened.pool.pool_address);
+  if (filter.block) return filter.reason;
   const balances = await getWalletBalances({ force: true, nativeOnly: true });
   if (balances.error || !Number.isFinite(balances.sol)) return "balance read unavailable";
   if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) return "insufficient spendable SOL";
