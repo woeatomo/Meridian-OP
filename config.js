@@ -93,6 +93,23 @@ export const config = {
     dumpRedCandles:   Number(u.dumpRedCandles    ?? 3),
     dumpVolumeMult:   Number(u.dumpVolumeMult    ?? 2),
   },
+  // ─── Rebound filter: only tokens proven to recover after dips ───
+  // From the pool's 1h candles over lookbackHours: ≥ minDips resolved dips of
+  // ≥ dipPct, of which ≥ minRecoveryRate recovered ≥ recoverPct of the drop
+  // within recoverHours; no new window low. Fail-closed unless failOpen.
+  reboundFilter: {
+    enabled:         u.reboundFilterEnabled === true,
+    lookbackHours:   Number(u.reboundLookbackHours   ?? 168),
+    minHistoryHours: Number(u.reboundMinHistoryHours ?? 72),
+    dipPct:          Number(u.reboundDipPct          ?? 15),
+    recoverPct:      Number(u.reboundRecoverPct      ?? 50),
+    recoverHours:    Number(u.reboundRecoverHours    ?? 12),
+    minDips:         Number(u.reboundMinDips         ?? 2),
+    minRecoveryRate: Number(u.reboundMinRecoveryRate ?? 0.6),
+    rejectBreakdown: u.reboundRejectBreakdown !== false,
+    failOpen:        u.reboundFailOpen === true,
+    boost:           Number(u.reboundBoost           ?? 0.25),
+  },
   // ─── Risk Limits ─────────────────────────
   risk: {
     maxPositions:    u.maxPositions    ?? 3,

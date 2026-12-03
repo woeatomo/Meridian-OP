@@ -19,6 +19,7 @@ import { WalletMonitor } from "./monitor.js";
 import { screenMint, poolDetail } from "./screening.js";
 import { scanOnce } from "./scanner.js";
 import { checkEntry } from "./entry-filter.js";
+import { checkRebound } from "./rebound-filter.js";
 import { listSmartWallets } from "../smart-wallets.js";
 import { exposureStillPresent } from "./events.js";
 import { getMyPositions } from "../tools/dlmm.js";
@@ -151,6 +152,13 @@ async function attemptEntry(signal) {
       return null;
     }
     return screened.reason;
+  }
+  // Wallet entries must also pass the rebound filter (when enabled). Dip
+  // history changes slowly, so a rejection ends this signal.
+  const rebound = await checkRebound(screened.pool.pool_address);
+  if (rebound.block) {
+    finish(signal, `blocked: ${rebound.reason}`);
+    return null;
   }
 
   const outcome = await enterCandidate({
@@ -304,7 +312,7 @@ export async function scanCycle({ dryRunOnly = false } = {}) {
         return (scanStats.last = "no eligible candidate");
       }
       const c = scan.candidate;
-      log("scan", `Candidate ${c.mint.slice(0, 8)} pool ${c.pool_address.slice(0, 8)} score=${c.score.toFixed(3)} wallet_support=${c.support}`);
+      log("scan", `Candidate ${c.mint.slice(0, 8)} pool ${c.pool_address.slice(0, 8)} score=${c.score.toFixed(3)} wallet_support=${c.support}${c.recovery_rate != null ? ` rebound=${Math.round(c.recovery_rate * 100)}%` : ""}`);
       if (dryRunOnly) return (scanStats.last = "candidate found (read-only)");
       const outcome = await enterCandidate({
         mint: c.mint, screened: c.screened, signal: null,

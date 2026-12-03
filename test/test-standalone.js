@@ -16,6 +16,8 @@ import { withWalletLock } from "../standalone/transactions.js";
 import { rankCandidates, walletSupport, scoreCandidate, scanOnce } from "../standalone/scanner.js";
 import { assessEntry, normalizeCandles, priceChangeFromCandles, checkEntry } from "../standalone/entry-filter.js";
 import { oorSide } from "../state.js";
+import { assessRebound, analyzeDips } from "../standalone/rebound-filter.js";
+import { discoveryFilters } from "../standalone/scanner.js";
 import { isOorCloseReason } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 
@@ -370,6 +372,61 @@ console.log("\n[10] entry filter — no buying into a falling token");
     entryCheck: async pool => pool === POOL_A ? { block: true, reason: "entry filter: dump" } : { block: false },
   });
   check("scanner skips a dumping pool and takes the next", res.candidate?.mint === B && res.rejected.some(r => r.reason === "entry filter: dump"));
+}
+
+console.log("\n[11] rebound filter + token age in discovery");
+{
+  const H = 3_600_000, now = Date.UTC(2026, 5, 1);
+  const cfg = { enabled: true, lookbackHours: 168, minHistoryHours: 72, dipPct: 15, recoverPct: 50, recoverHours: 12,
+    minDips: 2, minRecoveryRate: 0.6, rejectBreakdown: true, failOpen: false, boost: 0.25 };
+  // Hourly closes, newest last; ts in seconds like the API may return.
+  const mk = closes => closes.map((close, i) => ({ ts: Math.floor((now - (closes.length - 1 - i) * H) / 1000), open: close, close }));
+  const flat = n => Array(n).fill(1);
+  // Two 20% dips that bounce back within a few hours, then calm.
+  const resilient = mk([...flat(40), 0.9, 0.8, 0.85, 0.95, 1, ...flat(40), 0.9, 0.8, 0.9, 1, ...flat(40)]);
+  const a = assessRebound(resilient, cfg, now);
+  check("resilient token passes with 2/2 recovered", !a.block && a.dips === 2 && a.recovered === 2 && a.recovery_rate === 1);
+  // Two dips that never come back (step-downs that hold) → fails the recovery rate.
+  const bleed = mk([...flat(30), ...Array(30).fill(0.8), ...Array(30).fill(0.64), ...Array(10).fill(0.65)]);
+  const b = assessRebound(bleed, cfg, now);
+  check("bleeding token is blocked on recovery rate", b.block && b.recovered === 0 && /recovered/.test(b.reason));
+  // Resilient history but the latest candle is a fresh window low → breakdown.
+  const breaking = mk([...flat(40), 0.9, 0.8, 0.85, 0.95, 1, ...flat(40), 0.9, 0.8, 0.9, 1, ...flat(40), 0.7]);
+  check("new window low is rejected as a downtrend", assessRebound(breaking, cfg, now).block && /new .*low/.test(assessRebound(breaking, cfg, now).reason));
+  check("breakdown check can be turned off", !assessRebound(breaking, { ...cfg, rejectBreakdown: false }, now).reason?.includes("low"));
+  // Too little history.
+  check("short history is fail-closed", assessRebound(mk(flat(24)), cfg, now).block && /history/.test(assessRebound(mk(flat(24)), cfg, now).reason));
+  check("failOpen lets short history through", !assessRebound(mk(flat(24)), { ...cfg, failOpen: true }, now).block);
+  check("no candles is fail-closed", assessRebound(null, cfg, now).block);
+  check("disabled filter never blocks", !assessRebound(null, { ...cfg, enabled: false }, now).block);
+  check("one dip is not enough proof", assessRebound(mk([...flat(60), 0.8, 1, ...flat(60)]), cfg, now).block);
+  // An undecided dip (still inside its recovery window) is neither proof nor disproof.
+  const pend = analyzeDips(mk([...flat(80), 0.8, 0.78]), cfg, now);
+  check("dip inside its recovery window stays pending", pend.pending && pend.dips.length === 0);
+
+  const age = discoveryFilters({ ...config.screening, minTokenAgeHours: 72, maxTokenAgeHours: null }, now);
+  check("min token age goes into the discovery query", age.includes(`base_token_created_at<=${now - 72 * H}`) && !age.includes("base_token_created_at>="));
+
+  // Scanner: rebound gate rejects, and the boost picks the more resilient pass.
+  const SOL = config.tokens.SOL;
+  const row = (mint, address, ratio) => ({
+    pool_address: address, pool_type: "dlmm", is_blacklisted: false, pool_price: 0.001, volatility: 0,
+    tvl: 50_000, active_tvl: 40_000, volume: 1e9, fee_active_tvl_ratio: ratio, dlmm_params: { bin_step: 100 },
+    token_x: { address: mint, warnings: [] }, token_y: { address: SOL, warnings: [], organic_score: 99 },
+  });
+  const X = "MintXXXX1111111111111111111111111111111111", Y = "MintYYYY2222222222222222222222222222222222", Z = "MintZZZZ3333333333333333333333333333333333";
+  const PZ = "Po03ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ";
+  const res = await scanOnce({ now: Date.now(), screening: { ...config.screening, maxTvl: null, minFeeActiveTvlRatio: 0 }, isMintBlocked: () => false, isPoolBlocked: () => false,
+    scan: { walletBoostWindowMin: 60, walletBoostPerWallet: 0.25, walletBoostMax: 1 }, standalone: { minDepositSol: 0.1, walletGroups: {} } }, {
+    discover: async () => [row(X, POOL_A, 1.0), row(Y, POOL_B, 0.9), row(Z, PZ, 0.85)],
+    screen: async (mint, { poolAddress }) => ({ pass: true, pool: { pool_address: poolAddress, volatility: 2 } }),
+    entryCheck: async () => ({ block: false }),
+    reboundCheck: async pool => pool === POOL_A ? { block: true, reason: "rebound filter: bleed" }
+      : { block: false, recovery_rate: pool === PZ ? 1 : 0.6 },
+    rebound: { enabled: true, boost: 0.25 },
+  });
+  check("rebound gate rejects a non-recovering pool", res.rejected.some(r => r.reason === "rebound filter: bleed"));
+  check("rebound boost picks the more resilient pass", res.candidate?.mint === Z && res.candidate.recovery_rate === 1);
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);

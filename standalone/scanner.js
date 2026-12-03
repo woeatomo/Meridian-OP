@@ -6,7 +6,9 @@
 //   → score (fee/active-TVL, boosted by recent smart-wallet deposits)
 //   → deep screen the top N in score order (screenMint: Jupiter audit,
 //     on-chain mint checks, 30m volatility) + entry filter (no falling
-//     token) — the first pass wins.
+//     token) + optional rebound filter (proven dip recovery).
+//     Without the rebound filter the first pass wins; with it, every top-N
+//     pass is collected and the best rebound-boosted score wins.
 //
 // Smart wallets never gate an entry here: a candidate with zero wallet
 // support is eligible; wallet support only moves it up the ranking.
@@ -15,6 +17,7 @@ import { config } from '../config.js';
 import { fetchJson } from './rpc.js';
 import { rejectPool, screenMint } from './screening.js';
 import { checkEntry } from './entry-filter.js';
+import { checkRebound } from './rebound-filter.js';
 import { isBlacklisted } from '../token-blacklist.js';
 import { isBaseMintOnCooldown, isPoolOnCooldown } from '../pool-memory.js';
 
@@ -22,7 +25,7 @@ const DISCOVERY = 'https://pool-discovery-api.datapi.meteora.ag/pools';
 // Attempt statuses that block another entry on the same mint (pruned after 24h).
 const BLOCKING_ATTEMPTS = new Set(['entered', 'proposed', 'submitting']);
 
-export function discoveryFilters(s) {
+export function discoveryFilters(s, now = Date.now()) {
   return [
     'base_token_has_critical_warnings=false',
     'quote_token_has_critical_warnings=false',
@@ -39,6 +42,9 @@ export function discoveryFilters(s) {
     `fee_active_tvl_ratio>=${s.minFeeActiveTvlRatio}`,
     `base_token_organic_score>=${s.minOrganic}`,
     `quote_token_organic_score>=${s.minQuoteOrganic}`,
+    // Token age server-side, so young tokens never crowd out the deep-screen slots.
+    s.minTokenAgeHours != null ? `base_token_created_at<=${now - s.minTokenAgeHours * 3_600_000}` : null,
+    s.maxTokenAgeHours != null ? `base_token_created_at>=${now - s.maxTokenAgeHours * 3_600_000}` : null,
   ].filter(Boolean).join('&&');
 }
 
@@ -127,10 +133,14 @@ export function rankCandidates(pools, {
  * One read-only scan. Never deploys. Returns
  * { candidate: { mint, pool_address, support, score, screened } | null, considered, rejected[] }.
  */
-export async function scanOnce(context = {}, { discover = discoverPools, screen = screenMint, entryCheck = checkEntry } = {}) {
+export async function scanOnce(context = {}, {
+  discover = discoverPools, screen = screenMint, entryCheck = checkEntry, reboundCheck = checkRebound,
+  rebound = config.reboundFilter,
+} = {}) {
   const pools = await discover();
   const { ranked, rejected } = rankCandidates(pools, context);
   const limit = Math.max(1, config.scanner.deepScreenCount);
+  const passed = [];
   for (const c of ranked.slice(0, limit)) {
     let screened;
     try {
@@ -148,12 +158,19 @@ export async function scanOnce(context = {}, { discover = discoverPools, screen 
       rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: filter.reason });
       continue;
     }
-    return {
-      candidate: { mint: c.mint, pool_address: c.pool.pool_address, support: c.support, score: c.score, screened },
-      considered: pools.length,
-      ranked: ranked.length,
-      rejected,
-    };
+    const candidate = { mint: c.mint, pool_address: c.pool.pool_address, support: c.support, score: c.score, screened, recovery_rate: null };
+    if (!rebound?.enabled) {
+      return { candidate, considered: pools.length, ranked: ranked.length, rejected };
+    }
+    const rb = await reboundCheck(c.pool.pool_address);
+    if (rb.block) {
+      rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: rb.reason });
+      continue;
+    }
+    candidate.recovery_rate = rb.recovery_rate;
+    candidate.score = c.score * (1 + Math.max(0, rebound.boost) * (rb.recovery_rate ?? 0));
+    passed.push(candidate);
   }
-  return { candidate: null, considered: pools.length, ranked: ranked.length, rejected };
+  passed.sort((a, b) => b.score - a.score);
+  return { candidate: passed[0] ?? null, considered: pools.length, ranked: ranked.length, rejected };
 }

@@ -14,6 +14,7 @@ Commands:
   screen --mint ADDRESS           Screen one mint, read-only; never deploys
   pool --pool ADDRESS             Read focused pool metrics
   entry-check --pool ADDRESS      Run the entry filter (falling-token check) on a pool
+  rebound-check --pool ADDRESS    Run the rebound filter (proven dip recovery) on a pool
   active-bin --pool ADDRESS       Read the current on-chain bin
   manage                          Run one deterministic management pass
   close --position ADDRESS [--reason TEXT] [--skip-swap]
@@ -80,6 +81,12 @@ async function main() {
       const candles = await fetchPoolCandles(requireFlag('pool'));
       return out({ enabled: config.entryFilter.enabled, candles: candles?.length ?? 0, ...assessEntry(candles, { ...config.entryFilter, enabled: true }) });
     }
+    case 'rebound-check': {
+      const { fetchHourlyCandles, assessRebound, analyzeDips } = await import('./standalone/rebound-filter.js');
+      const candles = await fetchHourlyCandles(requireFlag('pool'));
+      const cfg = { ...config.reboundFilter, enabled: true };
+      return out({ enabled: config.reboundFilter.enabled, candles: candles?.length ?? 0, ...assessRebound(candles, cfg), detail: analyzeDips(candles, cfg).dips });
+    }
     case 'pool': return out(await (await import('./standalone/screening.js')).poolDetail(requireFlag('pool')));
     case 'active-bin': return out(await (await import('./tools/dlmm.js')).getActiveBin({ pool_address: requireFlag('pool') }));
     case 'manage': return out(await (await import('./standalone/runtime.js')).manageOnce());
@@ -111,7 +118,7 @@ async function main() {
       if (!Number.isFinite(hours) || hours <= 0) throw new Error('--hours must be positive');
       return out({ summary: getPerformanceSummary(), recent: getPerformanceHistory({ hours }) });
     }
-    case 'config': return out({ shadowMode: config.standalone.shadow, scanner: config.scanner, entryFilter: config.entryFilter, risk: config.risk, screening: config.screening, management: config.management, strategy: config.strategy, schedule: config.schedule });
+    case 'config': return out({ shadowMode: config.standalone.shadow, scanner: config.scanner, entryFilter: config.entryFilter, reboundFilter: config.reboundFilter, risk: config.risk, screening: config.screening, management: config.management, strategy: config.strategy, schedule: config.schedule });
     default: throw new Error(`Unknown command "${cmd}". Run meridian help. Legacy commands are archived on the legacy branch.`);
   }
 }

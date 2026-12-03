@@ -68,6 +68,22 @@ const SECTIONS = [
     ],
   },
   {
+    id: "rebound", title: "📈 Rebound filter", desc: "Only tokens proven to recover after dips (1h candles)",
+    settings: [
+      { k: "reboundFilterEnabled", path: ["reboundFilter", "enabled"], type: "bool" },
+      { k: "reboundLookbackHours", path: ["reboundFilter", "lookbackHours"], type: "int", min: 24, max: 720, unit: "h" },
+      { k: "reboundMinHistoryHours", path: ["reboundFilter", "minHistoryHours"], type: "int", min: 12, max: 720, unit: "h" },
+      { k: "reboundDipPct", path: ["reboundFilter", "dipPct"], type: "float", min: 1, max: 90, unit: "%" },
+      { k: "reboundRecoverPct", path: ["reboundFilter", "recoverPct"], type: "float", min: 1, max: 100, unit: "%" },
+      { k: "reboundRecoverHours", path: ["reboundFilter", "recoverHours"], type: "int", min: 1, max: 168, unit: "h" },
+      { k: "reboundMinDips", path: ["reboundFilter", "minDips"], type: "int", min: 1, max: 20 },
+      { k: "reboundMinRecoveryRate", path: ["reboundFilter", "minRecoveryRate"], type: "float", min: 0, max: 1, unit: "fraction" },
+      { k: "reboundRejectBreakdown", path: ["reboundFilter", "rejectBreakdown"], type: "bool" },
+      { k: "reboundFailOpen", path: ["reboundFilter", "failOpen"], type: "bool" },
+      { k: "reboundBoost", path: ["reboundFilter", "boost"], type: "float", min: 0, max: 5 },
+    ],
+  },
+  {
     id: "screening", title: "🛡 Screening", desc: "Token & pool filters (per triggered mint)",
     settings: [
       { k: "timeframe", path: ["screening", "timeframe"], type: "enum", options: ["5m", "30m", "1h", "2h", "4h", "12h", "24h"] },
