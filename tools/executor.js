@@ -1,4 +1,5 @@
 import { checkEntry } from "../modules/entry-filter.js";
+import { enabledQuote, allowedQuotes, computeDeployAmountUsdc, quoteByMint } from "../modules/quote.js";
 import { discoverPools, getPoolDetail, getTopCandidates } from "./screening.js";
 import {
   getActiveBin,
@@ -185,7 +186,8 @@ async function validateDeployPoolThresholds(args) {
     entry_holders: numberOrNull(detail?.base_token_holders ?? detail?.token_x?.holders),
   };
 
-  return { pass: true, entryMarketData };
+  const quoteMint = detail?.token_y?.address || detail?.quote_token_address || null;
+  return { pass: true, entryMarketData, quoteMint };
 }
 
 // Registered by index.js so update_config can restart cron jobs when intervals change
@@ -230,7 +232,7 @@ function normalizeConfigValue(key, value) {
     "darwinEnabled",
     "lpAgentRelayEnabled",
   ]);
-  const arrayKeys = new Set(["allowedLaunchpads", "blockedLaunchpads"]);
+  const arrayKeys = new Set(["allowedLaunchpads", "blockedLaunchpads", "allowedQuotes"]);
   const stringKeys = new Set([
     "timeframe",
     "category",
@@ -484,6 +486,9 @@ const toolMap = {
       pumpCloseCooldownHours: ["management", "pumpCloseCooldownHours"],
       trailingAfterTp1: ["management", "trailingAfterTp1"],
       reshapeMax1hDropPct: ["management", "reshapeMax1hDropPct"],
+      deployAmountUsdc: ["management", "deployAmountUsdc"],
+      maxDeployAmountUsdc: ["risk", "maxDeployAmountUsdc"],
+      allowedQuotes: ["screening", "allowedQuotes"],
       evolveMinCloses: ["management", "evolveMinCloses"],
       partialTpEnabled: ["management", "partialTpEnabled"],
       partialTp1Pct: ["management", "partialTp1Pct"],
@@ -729,7 +734,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * impact is above the limit.
  * Returns { swapped, result, token, blocked, remaining_usd }.
  */
-async function swapBaseToSolWithRetry(baseMint, label) {
+/** Meridian-OP: where a position's base token is sold back to — its quote (SOL or USDC). */
+function swapTargetFor(positionAddress) {
+  const q = quoteByMint(getTrackedPosition(positionAddress)?.quote_mint);
+  return q && q.symbol !== "SOL" ? q.mint : "SOL";
+}
+const targetLabel = (out) => (out === "SOL" ? "SOL" : quoteByMint(out)?.symbol || String(out).slice(0, 8));
+
+async function swapBaseToSolWithRetry(baseMint, label, outputMint = "SOL") {
   const attempts = Math.max(1, Number(config.management.autoSwapRetryAttempts ?? 3));
   const delayMs = Math.max(0, Number(config.management.autoSwapRetryDelayMs ?? 3000));
   const maxImpact = Number(config.management.maxSwapPriceImpactPct ?? 3);
@@ -755,8 +767,8 @@ async function swapBaseToSolWithRetry(baseMint, label) {
         const amount = fraction >= 1 ? token.balance : token.balance * fraction;
         const pieceLabel = fraction < 1 ? `piece ${Math.round(fraction * 100)}% ` : "";
         const usdLabel = token.usd == null ? "unknown" : (token.usd * Math.min(1, fraction)).toFixed(2);
-        log("executor", `Auto-swapping ${label} ${token.symbol || baseMint.slice(0, 8)} ${pieceLabel}($${usdLabel}) back to SOL (attempt ${attempt}/${attempts})`);
-        const swapResult = await swapToken({ input_mint: baseMint, output_mint: "SOL", amount, max_price_impact_pct: maxImpact });
+        log("executor", `Auto-swapping ${label} ${token.symbol || baseMint.slice(0, 8)} ${pieceLabel}($${usdLabel}) back to ${targetLabel(outputMint)} (attempt ${attempt}/${attempts})`);
+        const swapResult = await swapToken({ input_mint: baseMint, output_mint: outputMint, amount, max_price_impact_pct: maxImpact });
         if (swapResult?.blocked) {
           if (fraction > minFraction + 1e-9) {
             fraction = Math.max(minFraction, fraction / 2);
@@ -789,7 +801,7 @@ async function swapBaseToSolWithRetry(baseMint, label) {
     const balances = await getWalletBalances({ force: true });
     remainingUsd = balances.tokens?.find((t) => t.mint === baseMint)?.usd ?? null;
   } catch { /* best-effort */ }
-  addPendingSwap(baseMint, blockedAtMin ? `price impact > ${maxImpact}%` : (lastErr || "swap failed"));
+  addPendingSwap(baseMint, blockedAtMin ? `price impact > ${maxImpact}%` : (lastErr || "swap failed"), outputMint);
   const why = blockedAtMin ? "blocked by swap guard" : `failed after ${attempts} attempts`;
   const left = remainingUsd != null ? `, ~$${remainingUsd.toFixed(2)}` : "";
   log("executor_warn", `Auto-swap ${label} ${why} — base token left unsold (${baseMint.slice(0, 8)}${left}); queued for retry`);
@@ -810,7 +822,7 @@ export async function sweepPendingSwaps({ openBaseMints = [] } = {}) {
     try {
       for (const mint of mints) {
         if (process.env.DRY_RUN === "true") { clearPendingSwap(mint); continue; }
-        const res = await swapBaseToSolWithRetry(mint, "pending sweep");
+        const res = await swapBaseToSolWithRetry(mint, "pending sweep", pending[mint]?.output_mint || "SOL");
         out.push({ mint, swapped: res.swapped, blocked: res.blocked });
       }
     } finally {
@@ -875,7 +887,7 @@ async function executeToolUnlocked(name, args) {
         notifySwap({ inputSymbol: args.input_mint?.slice(0, 8), outputSymbol: args.output_mint === "So11111111111111111111111111111111111111112" || args.output_mint === "SOL" ? "SOL" : args.output_mint?.slice(0, 8), amountIn: result.amount_in, amountOut: result.amount_out, tx: result.tx }).catch(() => {});
       } else if (name === "deploy_position") {
         if (args._regime_flag && result.position) setPositionRegimeFlag(result.position, args._regime_flag);
-        notifyDeploy({ pair: result.pool_name || args.pool_name || args.pool_address?.slice(0, 8), amountSol: args.amount_y ?? args.amount_sol ?? 0, position: result.position, tx: result.txs?.[0] ?? result.tx, priceRange: result.price_range, rangeCoverage: result.range_coverage, binStep: result.bin_step, baseFee: result.base_fee }).catch(() => {});
+        notifyDeploy({ pair: result.pool_name || args.pool_name || args.pool_address?.slice(0, 8), amountSol: args.amount_y ?? args.amount_sol ?? 0, quote: result.quote || args.quote_symbol || "SOL", position: result.position, tx: result.txs?.[0] ?? result.tx, priceRange: result.price_range, rangeCoverage: result.range_coverage, binStep: result.bin_step, baseFee: result.base_fee }).catch(() => {});
       } else if (name === "close_position") {
         notifyClose({ pair: result.pool_name || args.position_address?.slice(0, 8), pnlUsd: result.pnl_usd ?? 0, pnlPct: result.pnl_pct ?? 0, reason: args.reason }).catch(() => {});
         // Note low-yield closes in pool memory so screener avoids redeploying
@@ -885,28 +897,30 @@ async function executeToolUnlocked(name, args) {
         }
         // Auto-swap base token back to SOL unless user said to hold (retried).
         if (!args.skip_swap && result.base_mint) {
-          const { swapped, result: swapResult } = await swapBaseToSolWithRetry(result.base_mint, "after close");
+          const target = swapTargetFor(args.position_address);
+          const { swapped, result: swapResult } = await swapBaseToSolWithRetry(result.base_mint, "after close", target);
           if (swapped) {
             // Tell the model the swap already happened so it doesn't call swap_token again
             result.auto_swapped = true;
-            result.auto_swap_note = `Base token already auto-swapped back to SOL (${result.base_mint.slice(0, 8)} → SOL). Do NOT call swap_token again.`;
-            if (swapResult?.amount_out) result.sol_received = swapResult.amount_out;
+            result.auto_swap_note = `Base token already auto-swapped back to ${targetLabel(target)} (${result.base_mint.slice(0, 8)} → ${targetLabel(target)}). Do NOT call swap_token again.`;
+            if (swapResult?.amount_out) result[target === "SOL" ? "sol_received" : "quote_received"] = swapResult.amount_out;
           }
         }
       } else if (name === "reshape_position") {
         notifyReshape(result).catch(() => {});
       } else if (name === "partial_close_position") {
         let swapped = null;
-        if (!result.dry_run && result.base_mint) swapped = await swapBaseToSolWithRetry(result.base_mint, "after partial TP");
-        if (swapped?.result?.amount_out) result.sol_received = swapped.result.amount_out;
+        const target = swapTargetFor(args.position_address);
+        if (!result.dry_run && result.base_mint) swapped = await swapBaseToSolWithRetry(result.base_mint, "after partial TP", target);
+        if (swapped?.result?.amount_out) result[target === "SOL" ? "sol_received" : "quote_received"] = swapped.result.amount_out;
         notifyPartialTp({ ...result, pool_name: getTrackedPosition(args.position_address)?.pool_name }).catch(() => {});
       } else if (name === "claim_fees" && config.management.autoSwapAfterClaim && result.base_mint) {
-        await swapBaseToSolWithRetry(result.base_mint, "after claim");
+        await swapBaseToSolWithRetry(result.base_mint, "after claim", swapTargetFor(args.position_address));
       }
     } else if (name === "reshape_position" && result?.funds_in_wallet) {
       // Withdrawal happened but the redeploy failed: the old position is closed and its
       // token sits in the wallet — treat like a close and sell it back (guarded).
-      if (result.base_mint) await swapBaseToSolWithRetry(result.base_mint, "after failed reshape");
+      if (result.base_mint) await swapBaseToSolWithRetry(result.base_mint, "after failed reshape", swapTargetFor(args.position_address));
       notifyReshape(result).catch(() => {});
     }
 
@@ -961,6 +975,33 @@ async function runSafetyChecks(name, args) {
       const poolThresholds = await validateDeployPoolThresholds(args);
       if (!poolThresholds.pass) return poolThresholds;
       if (poolThresholds.entryMarketData) Object.assign(args, poolThresholds.entryMarketData);
+
+      // Meridian-OP quote: SOL (classic) or USDC (token-USDC, one-sided USDC). For USDC the size is
+      // decided here from the USDC balance — any amount the LLM passed is in SOL terms and ignored.
+      const quote = enabledQuote(poolThresholds.quoteMint ?? config.tokens.SOL);
+      if (!quote) {
+        return { pass: false, reason: `Quote token ${String(poolThresholds.quoteMint).slice(0, 8)} not in allowedQuotes (${allowedQuotes().join("/")}).` };
+      }
+      if (quote.symbol !== "SOL") {
+        if (config.standalone.enabled) return { pass: false, reason: "Standalone mode deploys SOL pairs only." };
+        const bal = await getWalletBalances({ force: true });
+        if (bal.error || !Number.isFinite(Number(bal.sol))) return { pass: false, reason: "Balance read unavailable" };
+        const amt = computeDeployAmountUsdc(bal.usdc);
+        const isDry = process.env.DRY_RUN === "true";
+        if (!isDry && !(Number(bal.usdc) >= amt)) {
+          return { pass: false, reason: `Insufficient USDC: have ${Number(bal.usdc ?? 0).toFixed(2)}, need ${amt} USDC.` };
+        }
+        const solNeeded = Number(config.management.gasReserve ?? 0.2) + Number(config.management.portfolioPositionRentSol ?? 0.0575);
+        if (!isDry && bal.sol < solNeeded) {
+          return { pass: false, reason: `Insufficient SOL for gas + position rent: have ${bal.sol} SOL, need ${solNeeded.toFixed(3)} SOL.` };
+        }
+        if (amt > Number(config.risk.maxDeployAmountUsdc ?? 500)) {
+          return { pass: false, reason: `USDC amount ${amt} exceeds maxDeployAmountUsdc ${config.risk.maxDeployAmountUsdc}.` };
+        }
+        args.amount_y = amt;
+        delete args.amount_sol;
+      }
+      args.quote_symbol = quote.symbol;
 
       // Reject pools with bin_step out of configured range
       const minStep = config.screening.minBinStep;
@@ -1062,6 +1103,8 @@ async function runSafetyChecks(name, args) {
           };
         }
       }
+
+      if (args.quote_symbol && args.quote_symbol !== "SOL") return { pass: true }; // USDC: sized + checked above
 
       // Check amount limits
       const amountY = deployAmountY;

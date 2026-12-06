@@ -595,5 +595,34 @@ console.log("\n[18] reshape trend gate");
   check("gate off (0) → RESHAPE", decideReshape({ ...base, priceChange1hPct: -20 }, { reshapeMax1hDropPct: 0 }).action === "RESHAPE");
 }
 
+console.log("\n[19] USDC quote (token-USDC pools, one-sided USDC)");
+{
+  const Q = await import("../modules/quote.js");
+  const { ownQuotePnlPct, ownBasisFor } = await import("../modules/position-annotate.js");
+  const USDC = Q.QUOTES.USDC.mint, SOL = Q.QUOTES.SOL.mint;
+  check("default allowedQuotes = SOL only", Q.allowedQuotes({}).join() === "SOL");
+  check("USDC pool rejected unless enabled", Q.enabledQuote(USDC, { allowedQuotes: ["SOL"] }) === null);
+  check("USDC pool accepted when enabled", Q.enabledQuote(USDC, { allowedQuotes: ["SOL", "usdc"] })?.decimals === 6);
+  check("unknown quote never enabled", Q.enabledQuote("Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", { allowedQuotes: ["SOL", "USDC"] }) === null);
+  check("USDC amount uses 6 decimals (25 USDC → 25000000)", Q.toRawAmount(25, 6) === "25000000");
+  check("SOL amount uses 9 decimals (0.25 SOL → 250000000)", Q.toRawAmount(0.25, 9) === "250000000");
+  const mg = { positionSizePct: 0.35, deployAmountUsdc: 25 }, rk = { maxDeployAmountUsdc: 100 };
+  check("USDC size floor", Q.computeDeployAmountUsdc(40, mg, rk) === 25);
+  check("USDC size % of balance", Q.computeDeployAmountUsdc(200, mg, rk) === 70);
+  check("USDC size capped", Q.computeDeployAmountUsdc(1000, mg, rk) === 100);
+  const m = { deployAmountSol: 0.25, gasReserve: 0.2, deployAmountUsdc: 25 };
+  const both = { allowedQuotes: ["SOL", "USDC"] };
+  check("funded: SOL only", [...Q.fundedQuotes({ sol: 0.5, usdc: 0 }, { mgmt: m, screening: both })].join() === "SOL");
+  check("funded: USDC with SOL for gas", [...Q.fundedQuotes({ sol: 0.3, usdc: 30 }, { mgmt: m, screening: both })].join() === "USDC");
+  check("funded: USDC but no SOL for gas → none", Q.fundedQuotes({ sol: 0.1, usdc: 30 }, { mgmt: m, screening: both }).size === 0);
+  check("funded: USDC ignored when not allowed", Q.fundedQuotes({ sol: 0.3, usdc: 30 }, { mgmt: m, screening: { allowedQuotes: ["SOL"] } }).size === 0);
+  const t = { quote_symbol: "USDC", cost_basis_quote: 50, amount_quote: 50 };
+  check("own USDC PnL: −$7.5 on 50 USDC → −15%", ownQuotePnlPct({ pnl_true_usd: -7.5, pnl_sol: -0.9 }, t) === -15);
+  check("own USDC PnL ignores SOL-denominated pnl_sol", ownQuotePnlPct({ pnl_true_usd: 2, pnl_sol: -5 }, t) === 4);
+  check("own USDC PnL null without cost", ownQuotePnlPct({ pnl_true_usd: 2 }, {}) === null);
+  check("basis per quote", ownBasisFor(t) === "own_usdc" && ownBasisFor({}) === "own_sol");
+  check("SOL mint is SOL quote", Q.isSolQuote(SOL) && !Q.isSolQuote(USDC));
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

@@ -51,6 +51,26 @@ export function ownPnlPct(p, tracked, getTracked = () => null) {
 }
 
 /**
+ * Meridian-OP own PnL % for non-SOL quotes (token-USDC pools). Pure.
+ *   pnl% = Meteora absolute PnL in USD (value + withdrawals + fees − deposits) / USDC committed × 100
+ * USDC ≈ USD, so this is the PnL in the quote itself — SOL's price plays no part.
+ * Returns null when inputs are missing.
+ */
+export function ownQuotePnlPct(p, tracked) {
+  const pnlUsd = Number(p?.pnl_true_usd);
+  const cost = Number(tracked?.cost_basis_quote ?? tracked?.amount_quote);
+  if (p?.pnl_true_usd == null || !Number.isFinite(pnlUsd) || !(cost > 0)) return null;
+  const carried = Number(tracked?.lineage?.carried_pnl_quote ?? 0) || 0;
+  return round2(((carried + pnlUsd) / cost) * 100);
+}
+
+/** "own_sol" | "own_usdc" — the own-PnL basis for a tracked position. Pure. */
+export function ownBasisFor(tracked) {
+  const q = String(tracked?.quote_symbol || "SOL").toUpperCase();
+  return q === "SOL" ? "own_sol" : `own_${q.toLowerCase()}`;
+}
+
+/**
  * Pure. Should PnL rules ignore this tick? Right after a deploy / reshape Meteora's numbers are
  * often incomplete (e.g. −100% with zero value) — the cause of the "Stop loss −100%" closes at 0m.
  */
@@ -60,7 +80,7 @@ export function pnlUnreliable(p, tracked, { now = Date.now(), graceMinutes = 3 }
     new Date(tracked?.lineage?.last_reshape_at || 0).getTime() || 0,
   );
   if (graceMinutes > 0 && opened && now - opened < graceMinutes * 60_000) return "grace period after deploy/reshape";
-  const value = Number(p?.total_value_sol ?? p?.total_value_true_usd ?? p?.total_value_usd);
+  const value = Number(p?.total_value_true_usd ?? p?.total_value_sol ?? p?.total_value_usd);
   if (Number(p?.pnl_pct) <= -90 && !(value > 1e-4)) return "PnL ≤ −90% with ~zero position value (data not ready)";
   return null;
 }
@@ -83,12 +103,14 @@ export async function annotatePositions(positions, { binStepFor = null, getCandl
       const lineage = tracked?.lineage;
       if (p.pnl_pct_raw === undefined) {
         p.pnl_pct_raw = p.pnl_pct; // Meteora's % (diluted by re-deposits; USD unless solMode)
-        const own = cfg.pnlBasis === "meteora" ? null : ownPnlPct(p, tracked, getTrackedPosition);
+        const basis = ownBasisFor(tracked);
+        const own = cfg.pnlBasis === "meteora" ? null
+          : basis === "own_sol" ? ownPnlPct(p, tracked, getTrackedPosition) : ownQuotePnlPct(p, tracked);
         if (own != null) {
           p.pnl_pct = own;
-          p.pnl_basis = "own_sol";
+          p.pnl_basis = basis;
           // First tick on the new basis: drop peaks recorded on the old one.
-          if (tracked.pnl_basis !== "own_sol") setPnlBasis(p.position, "own_sol", own);
+          if (tracked.pnl_basis !== basis) setPnlBasis(p.position, basis, own);
         } else if (lineage) {
           p.pnl_pct = chainPnlPct(p.pnl_pct, lineage.pnl_factor); // legacy fallback
           p.pnl_basis = "meteora_chained";

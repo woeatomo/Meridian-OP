@@ -3,6 +3,7 @@ import { isBlacklisted } from "../token-blacklist.js";
 import { isDevBlocked, getBlockedDevs } from "../dev-blocklist.js";
 import { log } from "../logger.js";
 import { isBaseMintOnCooldown, isPoolOnCooldown } from "../pool-memory.js";
+import { enabledQuote, allowedQuotes } from "../modules/quote.js";
 import { confirmIndicatorPreset } from "./chart-indicators.js";
 import { getAgentMeridianBase, getAgentMeridianHeaders } from "./agent-meridian.js";
 
@@ -627,8 +628,8 @@ export async function getTopCandidates({ limit = 10 } = {}) {
         pushFilteredReason(filteredOut, p, `volatility ${p.volatility ?? "unknown"} is unusable`);
         return false;
       }
-      if (p.quote?.mint && p.quote.mint !== config.tokens.SOL) {
-        pushFilteredReason(filteredOut, p, `quote ${p.quote.symbol || p.quote.mint.slice(0, 8)} is not SOL (SOL pairs only)`);
+      if (!enabledQuote(p.quote?.mint ?? config.tokens.SOL, config.screening)) {
+        pushFilteredReason(filteredOut, p, `quote ${p.quote?.symbol || String(p.quote?.mint).slice(0, 8)} not in allowedQuotes (${allowedQuotes(config.screening).join("/")})`);
         return false;
       }
       if (occupiedPools.has(p.pool)) {

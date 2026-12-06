@@ -9,6 +9,7 @@ import { getMyPositions, closePosition, getActiveBin } from "./tools/dlmm.js";
 import { getWalletBalances } from "./tools/wallet.js";
 import { getTopCandidates, degenScore } from "./tools/screening.js";
 import { config, reloadScreeningThresholds, computeDeployAmount } from "./config.js";
+import { QUOTES, quoteByMint, allowedQuotes, fundedQuotes, computeDeployAmountUsdc } from "./modules/quote.js";
 import { evolveThresholds, getPerformanceSummary } from "./lessons.js";
 import { executeTool, registerCronRestarter, sweepPendingSwaps, portfolioNotify } from "./tools/executor.js";
 import { evaluatePortfolio, getDeployBlock, formatGuardStatus, resetGuardNow } from "./modules/portfolio-runner.js";
@@ -435,9 +436,11 @@ export async function runScreeningCycle({ silent = false } = {}) {
     }
     const minRequired = config.management.deployAmountSol + config.management.gasReserve;
     const isDryRun = process.env.DRY_RUN === "true";
-    if (!isDryRun && preBalance.sol < minRequired) {
-      log("cron", `Screening skipped — insufficient SOL (${preBalance.sol.toFixed(3)} < ${minRequired} needed for deploy + gas)`);
-      screenReport = `Screening skipped — insufficient SOL (${preBalance.sol.toFixed(3)} < ${minRequired} needed for deploy + gas).`;
+    // Meridian-OP: with allowedQuotes incl. USDC, enough USDC (+ SOL for gas) is also a funded wallet.
+    if (fundedQuotes(preBalance, { dryRun: isDryRun }).size === 0) {
+      const usdcNote = allowedQuotes().includes("USDC") ? ` and USDC ${Number(preBalance.usdc ?? 0).toFixed(2)} < ${config.management.deployAmountUsdc}` : "";
+      log("cron", `Screening skipped — insufficient SOL (${preBalance.sol.toFixed(3)} < ${minRequired} needed for deploy + gas)${usdcNote}`);
+      screenReport = `Screening skipped — insufficient SOL (${preBalance.sol.toFixed(3)} < ${minRequired} needed for deploy + gas)${usdcNote}.`;
       appendDecision({
         type: "skip",
         actor: "SCREENER",
@@ -472,8 +475,16 @@ export async function runScreeningCycle({ silent = false } = {}) {
 
     // Fetch top candidates, then recon each sequentially with a small delay to avoid 429s
     const topCandidates = await getTopCandidates({ limit: 10 }).catch(() => null);
-    const candidates = (topCandidates?.candidates || topCandidates?.pools || []).slice(0, 10);
+    const funded = fundedQuotes(currentBalance, { dryRun: process.env.DRY_RUN === "true" });
     const earlyFilteredExamples = topCandidates?.filtered_examples || [];
+    // Meridian-OP: only pools whose quote (SOL / USDC) the wallet can fund right now.
+    const candidates = (topCandidates?.candidates || topCandidates?.pools || []).filter((p) => {
+      const q = quoteByMint(p.quote?.mint) ?? QUOTES.SOL;
+      if (funded.has(q.symbol)) return true;
+      earlyFilteredExamples.push({ name: p.name, reason: `not enough ${q.symbol} to deploy` });
+      return false;
+    }).slice(0, 10);
+    const usdcDeployAmount = computeDeployAmountUsdc(currentBalance.usdc);
 
     const allCandidates = [];
     for (const pool of candidates) {
@@ -584,8 +595,10 @@ export async function runScreeningCycle({ silent = false } = {}) {
         ? `  pvp: HIGH — rival ${pool.pvp_rival_name || pool.pvp_symbol} (${pool.pvp_rival_mint?.slice(0, 8)}...) has pool ${pool.pvp_rival_pool?.slice(0, 8)}..., tvl=$${pool.pvp_rival_tvl}, holders=${pool.pvp_rival_holders}, fees=${pool.pvp_rival_fees}SOL`
         : null;
 
+      const quote = quoteByMint(pool.quote?.mint) ?? QUOTES.SOL;
       const block = [
         `POOL: ${pool.name} (${pool.pool})`,
+        quote.symbol !== "SOL" ? `  quote: ${quote.symbol} — one-side ${quote.symbol} deposit, size set by the executor (${usdcDeployAmount} ${quote.symbol}); call deploy_position as usual` : null,
         `  metrics: bin_step=${pool.bin_step}, fee_pct=${pool.fee_pct}%, fee_tvl=${pool.fee_active_tvl_ratio}, vol=$${pool.volume_window}, tvl=$${pool.tvl ?? pool.active_tvl}, volatility_${pool.volatility_timeframe || "30m"}=${pool.volatility}, mcap=$${pool.mcap}, organic=${pool.organic_score}${pool.token_age_hours != null ? `, age=${pool.token_age_hours}h` : ""}`,
         `  audit: top10=${top10Pct}%, bots=${botPct}%, fees=${feesSol}SOL${launchpad ? `, launchpad=${launchpad}` : ""}`,
         pvpLine,
@@ -622,7 +635,7 @@ export async function runScreeningCycle({ silent = false } = {}) {
     const { content } = await agentLoop(`
 SCREENING CYCLE
 ${strategyBlock}
-Positions: ${prePositions.total_positions}/${config.risk.maxPositions} | SOL: ${currentBalance.sol.toFixed(3)} | Deploy: ${deployAmount} SOL
+Positions: ${prePositions.total_positions}/${config.risk.maxPositions} | SOL: ${currentBalance.sol.toFixed(3)} | Deploy: ${deployAmount} SOL${funded.has("USDC") ? ` | USDC: ${Number(currentBalance.usdc ?? 0).toFixed(2)} | USDC pools deploy ${usdcDeployAmount} USDC (automatic)` : ""}
 
 PRE-LOADED CANDIDATES (${passing.length} pools):
 ${candidateBlocks.join("\n\n")}
@@ -870,8 +883,7 @@ Summarize the current portfolio health, total fees earned, and performance of al
           getWalletBalances().catch(() => null),
         ]);
         if (!positions || (positions.total_positions ?? 0) >= config.risk.maxPositions) return;
-        const minRequired = config.management.deployAmountSol + config.management.gasReserve;
-        if (process.env.DRY_RUN !== "true" && (!balance || balance.sol < minRequired)) return;
+        if (!balance || fundedQuotes(balance, { dryRun: process.env.DRY_RUN === "true" }).size === 0) return;
 
         const top = await getTopCandidates({ limit: config.opportunity.limit }).catch(() => null);
         const candidates = (top?.candidates || []).slice().sort((a, b) => degenScore(b, config.opportunity) - degenScore(a, config.opportunity));

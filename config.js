@@ -106,6 +106,7 @@ export const config = {
   risk: {
     maxPositions:    u.maxPositions    ?? 3,
     maxDeployAmount: u.maxDeployAmount ?? 50,
+    maxDeployAmountUsdc: u.maxDeployAmountUsdc ?? 500, // Meridian-OP: cap per USDC position
   },
 
   // ─── Pool Screening Thresholds ───────────
@@ -117,6 +118,8 @@ export const config = {
     minVolume:         u.minVolume         ?? 500,
     minOrganic:        u.minOrganic        ?? 60,
     minQuoteOrganic:   u.minQuoteOrganic   ?? 60,
+    // Meridian-OP: quote tokens we LP against, one-sided. ["SOL"] (default) or ["SOL","USDC"] / ["USDC"].
+    allowedQuotes:     Array.isArray(u.allowedQuotes) && u.allowedQuotes.length ? u.allowedQuotes : ["SOL"],
     minHolders:        u.minHolders        ?? 500,
     minMcap:           u.minMcap           ?? 150_000,
     maxMcap:           u.maxMcap           ?? 10_000_000,
@@ -174,6 +177,7 @@ export const config = {
     emergencySlMaxPerTokenPerDay: u.emergencySlMaxPerTokenPerDay ?? 2,
     emergencySlCooldownHours:     u.emergencySlCooldownHours     ?? 24,
     // Meridian-OP: entry filter (modules/entry-filter.js) + pump-close cooldown.
+    deployAmountUsdc:        u.deployAmountUsdc        ?? 25,   // min USDC per token-USDC position
     entryFilterEnabled:      u.entryFilterEnabled      ?? true,
     entryMaxDrop1hPct:       u.entryMaxDrop1hPct       ?? 10,   // no entry if price fell >= X% in 1h
     entryBlockOnDump:        u.entryBlockOnDump        ?? true, // no entry during a 15m dump
@@ -455,6 +459,7 @@ export function reloadScreeningThresholds() {
     if (fresh.excludeHighSupplyConcentration !== undefined) s.excludeHighSupplyConcentration = fresh.excludeHighSupplyConcentration;
     if (fresh.minOrganic     != null) s.minOrganic     = fresh.minOrganic;
     if (fresh.minQuoteOrganic != null) s.minQuoteOrganic = fresh.minQuoteOrganic;
+    if (Array.isArray(fresh.allowedQuotes) && fresh.allowedQuotes.length) s.allowedQuotes = fresh.allowedQuotes;
     if (fresh.minHolders     != null) s.minHolders     = fresh.minHolders;
     if (fresh.minMcap        != null) s.minMcap        = fresh.minMcap;
     if (fresh.maxMcap        != null) s.maxMcap        = fresh.maxMcap;

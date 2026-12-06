@@ -16,7 +16,7 @@ export function getDeterministicCloseRule(position, managementConfig) {
     if (position.pnl_pct_suspicious) return true;
     if (position.pnl_pct == null) return false;
     if (position.pnl_pct > -90) return false;
-    if (tracked?.amount_sol && (position.total_value_usd ?? 0) > 0.01) {
+    if ((tracked?.amount_sol || tracked?.amount_quote) && (position.total_value_usd ?? 0) > 0.01) {
       log("cron_warn", `Suspect PnL for ${position.pair}: ${position.pnl_pct}% but position still has value — skipping PnL rules`);
       return true;
     }

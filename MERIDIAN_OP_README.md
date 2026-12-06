@@ -202,6 +202,23 @@ cp rpc-endpoints.example.json rpc-endpoints.json && chmod 600 rpc-endpoints.json
 Opsional, hanya kalau perlu RPC terpisah: `MONITOR_RPC_URL` + `MONITOR_WS_URL` (monitor wallet
 memakai endpoint ini dan TIDAK ikut failover), `BALANCE_RPC_URL`, `PNL_RPC_URL`.
 
+## Pool token-USDC (one-side USDC) — branch `v-03`
+
+Default tetap SOL saja. Untuk mengaktifkan:
+
+```json
+"allowedQuotes": ["SOL", "USDC"],
+"deployAmountUsdc": 25,
+"maxDeployAmountUsdc": 500
+```
+
+- Ukuran posisi USDC = `max(deployAmountUsdc, saldo USDC × positionSizePct)`, dibatasi `maxDeployAmountUsdc`. Executor yang mengisi jumlahnya.
+- Gas dan rent posisi (~0,06 SOL) tetap dibayar pakai SOL. Pool USDC hanya dipilih kalau SOL ≥ `gasReserve` + rent.
+- PnL posisi USDC dihitung dalam USDC (`own_usdc`), jadi SOL naik/turun tidak memicu SL/TP.
+- Saat close/claim/partial TP, token dijual kembali ke USDC (bukan SOL).
+- Reshape token-only jalan, tapi tanpa compound SOL. Reshape penuh, relay LPAgent dan mode standalone hanya untuk SOL.
+- Coba dulu dengan `DRY_RUN=true` sebelum live.
+
 ## Deploy di VPS (instalasi baru)
 
 Butuh Node.js 22+, git, dan PM2 (`npm i -g pm2`).

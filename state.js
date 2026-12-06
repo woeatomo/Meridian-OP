@@ -74,6 +74,9 @@ export function trackPosition({
   entry_volume = null,
   entry_holders = null,
   cost_basis_sol = null,
+  quote_mint = null,     // Meridian-OP: token-USDC pools (null/SOL = classic SOL pair)
+  quote_symbol = "SOL",
+  amount_quote = null,   // UI amount of the quote deposited (USDC for USDC pools)
 }) {
   const state = load();
   state.positions[position] = {
@@ -85,7 +88,12 @@ export function trackPosition({
     amount_sol,
     amount_x,
     // Meridian-OP: SOL actually committed (single-sided SOL deploy = amount_sol). Basis for our own PnL %.
-    cost_basis_sol: cost_basis_sol ?? (Number(amount_x) > 0 ? null : (Number.isFinite(Number(amount_sol)) ? Number(amount_sol) : null)),
+    cost_basis_sol: cost_basis_sol ?? (Number(amount_x) > 0 ? null : (Number(amount_sol) > 0 ? Number(amount_sol) : null)),
+    quote_symbol: quote_symbol || "SOL",
+    quote_mint: quote_mint ?? null,
+    amount_quote: amount_quote ?? null,
+    // Meridian-OP: quote actually committed for non-SOL pairs (USDC). Basis for own PnL % in that quote.
+    cost_basis_quote: quote_symbol && quote_symbol !== "SOL" && Number(amount_quote) > 0 ? Number(amount_quote) : null,
     active_bin_at_deploy: active_bin,
     bin_step,
     volatility,
@@ -352,7 +360,7 @@ export function savePortfolioState(patch) {
 // Base tokens left in the wallet because the swap guard blocked (price impact
 // too high) or Jupiter failed. The management cycle retries them.
 
-export function addPendingSwap(mint, reason) {
+export function addPendingSwap(mint, reason, outputMint = "SOL") {
   if (!mint) return;
   const state = load();
   state.pendingSwaps = state.pendingSwaps || {};
@@ -362,6 +370,7 @@ export function addPendingSwap(mint, reason) {
     first_at: prev?.first_at || new Date().toISOString(),
     last_at: new Date().toISOString(),
     attempts: (prev?.attempts ?? 0) + 1,
+    output_mint: outputMint || prev?.output_mint || "SOL", // Meridian-OP: USDC positions sell back to USDC
   };
   save(state);
 }

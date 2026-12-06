@@ -448,6 +448,14 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
 - **Reshape trend gate**: `decideReshape` holds when the pool's 1h price change ≤ −`reshapeMax1hDropPct` (8); the runner
   fetches candles only once every other guard already says RESHAPE. `cli.js reshapes` compares reshaped vs never-reshaped closes.
 - **Dump history persistence**: `enableHistoryPersistence(repoPath("dump-history.json"))` in both runtimes' start.
+- **USDC quote** (branch `v-03`, `modules/quote.js`): `allowedQuotes` (default `["SOL"]`) gates token-USDC pools in
+  `getTopCandidates`, `runSafetyChecks(deploy_position)` and `deployPosition`. USDC size = `computeDeployAmountUsdc`
+  (`deployAmountUsdc` floor, `positionSizePct`, `maxDeployAmountUsdc` cap) set by the executor as `amount_y`; amounts use
+  the quote's decimals (`toRawAmount`). Gas + position rent stay in SOL (`fundedQuotes` needs SOL ≥ gasReserve + rent).
+  State keeps `quote_symbol/quote_mint/amount_quote/cost_basis_quote`; annotate uses basis `own_usdc` = (carried_pnl_quote
+  + pnl_true_usd) / cost_basis_quote. Close/claim/partial/failed-reshape swaps sell base → the position's quote
+  (`swapTargetFor`), pending swaps remember `output_mint`. Token-only reshape works without SOL compound; full reshape,
+  LPAgent relay and standalone mode stay SOL-only.
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)

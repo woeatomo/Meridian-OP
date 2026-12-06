@@ -11,6 +11,7 @@ import {
 } from "@solana/web3.js";
 import BN from "bn.js";
 import bs58 from "bs58";
+import { enabledQuote, allowedQuotes, computeDeployAmountUsdc, toRawAmount, isSolQuote } from "../modules/quote.js";
 import { config, computeDeployAmount, MIN_SAFE_BINS_BELOW } from "../config.js";
 import { log } from "../logger.js";
 import {
@@ -584,11 +585,14 @@ export async function deployPosition({
   const { StrategyType, getBinIdFromPrice, getPriceOfBinByBinId } = await getDLMM();
   const pool = await getPool(pool_address);
   const baseMint = pool.lbPair.tokenXMint.toString();
-  // SOL-quoted pools only: amounts are SOL (9 decimals) end to end. A token-USDC pool here would
-  // turn amount_y=0.25 into 250 USDC (6 decimals) and every SOL-based rule would be wrong.
-  if (pool.lbPair.tokenYMint.toString() !== config.tokens.SOL) {
-    return { success: false, error: "Only token-SOL pools are supported (quote token is not SOL). Pick a SOL pair." };
+  // Meridian-OP: quote token (Y) must be an enabled quote (allowedQuotes: SOL, USDC). Amounts are in
+  // that quote's own units/decimals (USDC: 6) — never convert a USDC amount with SOL's 9 decimals.
+  const quote = enabledQuote(pool.lbPair.tokenYMint.toString());
+  if (!quote) {
+    return { success: false, error: `Quote token ${pool.lbPair.tokenYMint.toString().slice(0, 8)} is not an enabled quote (allowedQuotes: ${allowedQuotes().join("/")}).` };
   }
+  const isSolPair = quote.symbol === "SOL";
+  if (!isSolPair && config.standalone.enabled) throw new Error("Standalone execution requires SOL as token Y");
   if (isBaseMintOnCooldown(baseMint)) {
     log("deploy", `Base mint ${baseMint.slice(0, 8)} is on cooldown — skipping deploy for pool ${pool_address.slice(0, 8)}`);
     return { success: false, error: "Token on cooldown — recently closed out-of-range too many times. Try a different token." };
@@ -632,7 +636,7 @@ export async function deployPosition({
   // If no explicit SOL amount is provided, fall back to the configured dynamic deploy size.
   const fallbackAmountY =
     amount_y == null && amount_sol == null
-      ? computeDeployAmount((await getWalletBalances()).sol)
+      ? (isSolPair ? computeDeployAmount((await getWalletBalances()).sol) : computeDeployAmountUsdc((await getWalletBalances()).usdc))
       : 0;
   const finalAmountY = Number(amount_y ?? amount_sol ?? fallbackAmountY);
   const finalAmountX = Number(amount_x ?? 0);
@@ -685,6 +689,7 @@ export async function deployPosition({
         upside_pct: upside_pct ?? null,
         amount_x: finalAmountX,
         amount_y: finalAmountY,
+        quote: quote.symbol,
         wide_range: totalBins > 69,
       },
       message: "DRY RUN — no transaction sent",
@@ -716,7 +721,7 @@ export async function deployPosition({
   const baseFactor = pool.lbPair.parameters?.baseFactor ?? 0;
   const actualBaseFee = base_fee ?? (baseFactor > 0 ? parseFloat((baseFactor * actualBinStep / 1e6 * 100).toFixed(4)) : null);
 
-  const totalYLamports = new BN(Math.floor(finalAmountY * 1e9));
+  const totalYLamports = new BN(toRawAmount(finalAmountY, quote.decimals));
   // Token X amount uses mint decimals when available, falling back to 9.
   let totalXLamports = new BN(0);
   if (finalAmountX > 0) {
@@ -725,6 +730,9 @@ export async function deployPosition({
     totalXLamports = new BN(Math.floor(finalAmountX * Math.pow(10, decimals)));
   }
 
+  if (!isSolPair && shouldUseLpAgentRelayForDeploy()) {
+    return { success: false, error: "LPAgent relay deploy is SOL-only — disable lpAgentRelayEnabled to deploy USDC pairs." };
+  }
   if (shouldUseLpAgentRelayForDeploy()) {
     try {
       const wallet = getWallet();
@@ -903,7 +911,10 @@ export async function deployPosition({
       volatility: normalizedVolatility,
       fee_tvl_ratio,
       organic_score,
-      amount_sol: finalAmountY,
+      amount_sol: isSolPair ? finalAmountY : null,
+      quote_symbol: quote.symbol,
+      quote_mint: quote.mint,
+      amount_quote: isSolPair ? null : finalAmountY,
       amount_x: finalAmountX,
       active_bin: activeBin.binId,
       initial_value_usd,
@@ -920,14 +931,15 @@ export async function deployPosition({
       pool: pool_address,
       pool_name,
       position: newPosition.publicKey.toString(),
-      summary: `Deployed ${finalAmountY} SOL with ${activeStrategy}`,
+      summary: `Deployed ${finalAmountY} ${quote.symbol} with ${activeStrategy}`,
       reason: `Chosen range ${minBinId}→${maxBinId} around active bin ${activeBin.binId}`,
       risks: [
         normalizedVolatility != null ? `volatility ${normalizedVolatility}` : null,
         fee_tvl_ratio != null ? `fee/TVL ${fee_tvl_ratio}%` : null,
       ].filter(Boolean),
       metrics: {
-        amount_sol: finalAmountY,
+        amount_sol: isSolPair ? finalAmountY : null,
+        ...(isSolPair ? {} : { amount_quote: finalAmountY, quote: quote.symbol }),
         strategy: activeStrategy,
         active_bin: activeBin.binId,
         min_bin: minBinId,
@@ -956,6 +968,8 @@ export async function deployPosition({
       wide_range: isWideRange,
       amount_x: finalAmountX,
       amount_y: finalAmountY,
+      quote: quote.symbol,
+      quote_mint: quote.mint,
       txs: txHashes,
     };
   } catch (error) {
@@ -1322,6 +1336,9 @@ export async function getMyPositions({ force = false, silent = false, wallet_add
           pool:               pool.poolAddress,
           pair:               tracked?.pool_name || `${pool.tokenX}/${pool.tokenY}`,
           base_mint:          pool.tokenXMint,
+          // Meridian-OP: quote side (SOL classic, USDC for token-USDC pools).
+          quote_mint:         pool.tokenYMint ?? tracked?.quote_mint ?? null,
+          quote:              tracked?.quote_symbol ?? (pool.tokenY === "USDC" ? "USDC" : "SOL"),
           lower_bin:          lowerBin,
           upper_bin:          upperBin,
           active_bin:         activeBin,
@@ -1599,10 +1616,15 @@ const _preCloseLive = new Map();
 function withLineagePerformance(tracked, perf) {
   const pre = _preCloseLive.get(perf.position);
   _preCloseLive.delete(perf.position);
-  if (pre && pre.pnl_basis === "own_sol") {
+  if (pre && String(pre.pnl_basis || "").startsWith("own_")) {
     const own = pre.pnl_pct ?? pre.pnl_pct_unconfirmed;
-    if (Number.isFinite(Number(own))) perf = { ...perf, pnl_pct_own: Number(own), pnl_sol_own: pre.pnl_sol ?? null };
+    if (Number.isFinite(Number(own))) {
+      perf = pre.pnl_basis === "own_sol"
+        ? { ...perf, pnl_pct_own: Number(own), pnl_sol_own: pre.pnl_sol ?? null }
+        : { ...perf, pnl_pct_own: Number(own), pnl_basis_own: pre.pnl_basis, pnl_quote_own: pre.pnl_true_usd ?? null };
+    }
   }
+  if (tracked?.quote_symbol && tracked.quote_symbol !== "SOL") perf = { ...perf, quote: tracked.quote_symbol, amount_quote: tracked.amount_quote ?? null };
   const lin = tracked?.lineage;
   if (!lin) return perf;
   const startedAt = new Date(lin.started_at).getTime();
@@ -2357,7 +2379,7 @@ async function reshapeTokenOnly({ position_address, tracked, reason, tokenStrate
       pool, wallet, positionPubKey, xMint, fromBin, toBin, xStrategyType,
       sendTx: (tx, signers) => sendAndConfirmTransaction(conn, tx, signers),
       claimFees: compound ? async () => pool.claimSwapFee({ owner: wallet.publicKey, position: await pool.getPosition(positionPubKey) }) : null,
-      solCompound: compound && (cfg.reshapeCompoundSolTo ?? "spot_below") === "spot_below"
+      solCompound: compound && isSolQuote(pool.lbPair.tokenYMint.toString()) && (cfg.reshapeCompoundSolTo ?? "spot_below") === "spot_below"
         ? { fromBin: pd.lowerBinId, strategyType: solStrategyType, gasReserveLamports: Math.floor((cfg.gasReserve ?? 0.2) * 1e9), minLamports: 1_000_000 }
         : null,
       onWarn: (m) => log("reshape_warn", m),
