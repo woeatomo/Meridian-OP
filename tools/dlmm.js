@@ -584,7 +584,11 @@ export async function deployPosition({
   const { StrategyType, getBinIdFromPrice, getPriceOfBinByBinId } = await getDLMM();
   const pool = await getPool(pool_address);
   const baseMint = pool.lbPair.tokenXMint.toString();
-  if (config.standalone.enabled && pool.lbPair.tokenYMint.toString() !== config.tokens.SOL) throw new Error("Standalone execution requires SOL as token Y");
+  // SOL-quoted pools only: amounts are SOL (9 decimals) end to end. A token-USDC pool here would
+  // turn amount_y=0.25 into 250 USDC (6 decimals) and every SOL-based rule would be wrong.
+  if (pool.lbPair.tokenYMint.toString() !== config.tokens.SOL) {
+    return { success: false, error: "Only token-SOL pools are supported (quote token is not SOL). Pick a SOL pair." };
+  }
   if (isBaseMintOnCooldown(baseMint)) {
     log("deploy", `Base mint ${baseMint.slice(0, 8)} is on cooldown — skipping deploy for pool ${pool_address.slice(0, 8)}`);
     return { success: false, error: "Token on cooldown — recently closed out-of-range too many times. Try a different token." };

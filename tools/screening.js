@@ -627,6 +627,10 @@ export async function getTopCandidates({ limit = 10 } = {}) {
         pushFilteredReason(filteredOut, p, `volatility ${p.volatility ?? "unknown"} is unusable`);
         return false;
       }
+      if (p.quote?.mint && p.quote.mint !== config.tokens.SOL) {
+        pushFilteredReason(filteredOut, p, `quote ${p.quote.symbol || p.quote.mint.slice(0, 8)} is not SOL (SOL pairs only)`);
+        return false;
+      }
       if (occupiedPools.has(p.pool)) {
         pushFilteredReason(filteredOut, p, "already have an open position in this pool");
         return false;
