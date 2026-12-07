@@ -36,7 +36,7 @@ export async function maybeReshape(p, { hasExitSignal = false, executeTool, now 
   const wants = decision.action === "RESHAPE";
   // Log on a change of KIND of reason, not every time a number in it moves (fees tick up every poll).
   const reasonKind = `${decision.action}:${decision.reason.replace(/[-+$]?\d[\d.,]*%?/g, "#")}`;
-  if (lastReason.get(p.position) !== reasonKind && (wants || (decision.binsDown ?? 0) >= (cfg.reshapeBins ?? 5))) {
+  if (lastReason.get(p.position) !== reasonKind && (wants || (decision.binsDown ?? 0) >= (cfg.reshapeBins ?? 10))) {
     log("reshape", `${p.pair ?? p.position.slice(0, 8)}: ${decision.action} — ${decision.reason}`);
   }
   lastReason.set(p.position, reasonKind);

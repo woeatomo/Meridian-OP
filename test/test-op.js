@@ -82,7 +82,8 @@ console.log("\n[2] Emergency SL (exit-rules Rule 0)");
 
 console.log("\n[3] reshape decisions");
 {
-  const rcfg = { ...cfg, reshapeEnabled: true };
+  check("default reshapeBins = 10", config.management.reshapeBins === 10);
+  const rcfg = { ...cfg, reshapeEnabled: true, reshapeBins: 5 }; // scenarios below are written for a 5-bin step
   const base = {
     enabled: true, inRange: true, oorSide: null, activeBin: 94, anchorBin: 100, lowBin10m: 94, binsDown10m: 3,
     dumpConfirmed: false, pnlPct: -4, pnlSuspicious: false, reshapesDone: 0, minutesSinceLastReshape: null,
@@ -119,6 +120,7 @@ console.log("\n[3] reshape decisions");
 
 console.log("\n[4] reshape range plan + PnL lineage");
 {
+  const cfg = { ...config.management, reshapeBins: 5 }; // plan scenarios use a 5-bin step
   const p = planReshapeRange({ activeBin: 94, anchorTop: 100, binsBelow: 50, hasX: true, hasY: true, cfg });
   check("token above up to anchor, SOL below", p.maxBinId === 100 && p.minBinId === 44 && p.bins_above === 6 && p.bins_below === 50, JSON.stringify(p));
   const p2 = planReshapeRange({ activeBin: 98, anchorTop: 100, binsBelow: 50, hasX: true, hasY: true, cfg });

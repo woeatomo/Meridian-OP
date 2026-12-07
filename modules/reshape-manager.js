@@ -25,7 +25,7 @@
  * Return { action: "RESHAPE" | "HOLD", reason, binsDown }
  */
 export function decideReshape(p, cfg = {}) {
-  const step = Number(cfg.reshapeBins ?? 5);
+  const step = Number(cfg.reshapeBins ?? 10);
   const maxReshapes = Number(cfg.reshapeMaxPerPosition ?? 3);
   const cooldownMin = Number(cfg.reshapeCooldownMinutes ?? 45);
   const fastDrop = Number(cfg.dumpBinDrop ?? 8);
@@ -86,7 +86,7 @@ export function clearReshapePending(position) {
  * - SOL (Y) di [active - binsBelow .. active].
  */
 export function planReshapeRange({ activeBin, anchorTop, binsBelow, hasX, hasY, cfg = {} }) {
-  const minAbove = Math.max(1, Number(cfg.reshapeBins ?? 5));
+  const minAbove = Math.max(1, Number(cfg.reshapeBins ?? 10));
   const maxAbove = Math.max(minAbove, Number(cfg.reshapeMaxBinsAbove ?? 69));
   const below = hasY ? Math.max(0, Math.round(Number(binsBelow) || 0)) : 0;
   const above = hasX ? Math.min(maxAbove, Math.max(minAbove, Math.round(Number(anchorTop) - activeBin))) : 0;
