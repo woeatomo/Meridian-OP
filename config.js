@@ -196,7 +196,7 @@ export const config = {
     reshapeCompoundSolTo:   u.reshapeCompoundSolTo   ?? "spot_below", // SOL fee: "spot_below" (into SOL bins, spot) | "wallet"
     reshapeCompoundMinUsd:  u.reshapeCompoundMinUsd  ?? null,         // min unclaimed fees to compound (null = 2x reshapeCostUsd)
     reshapeMode:            u.reshapeMode            ?? "token_only", // "token_only": same position, only token bins re-shaped | "full": new position, re-centred
-    reshapeBins:            u.reshapeBins            ?? 5,
+    reshapeBins:            u.reshapeBins            ?? 10,   // trigger: price N bins below the low; also min token-side width
     reshapeCooldownMinutes: u.reshapeCooldownMinutes ?? 45,
     reshapeMaxPerPosition:  u.reshapeMaxPerPosition  ?? 3,
     reshapeConfirmMinutes:  u.reshapeConfirmMinutes  ?? 2,   // kondisi reshape harus bertahan N menit (hysteresis)
