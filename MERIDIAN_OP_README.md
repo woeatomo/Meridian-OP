@@ -49,7 +49,7 @@ yang lebih tinggi = taruhan harga akan rebound; di token yang sedang turun terus
 Dievaluasi di poller cepat (tiap `pnlPollIntervalSec`) hanya bila **tidak ada sinyal exit**.
 Syarat RESHAPE (semua harus terpenuhi):
 - `reshapeEnabled: true`, posisi masih in range, PnL bisa dihitung;
-- harga turun ≥ `reshapeBins` (5) bin dari anchor (bin saat deploy / reshape terakhir);
+- harga turun ≥ `reshapeBins` (10) bin dari anchor (bin saat deploy / reshape terakhir);
 - **turun pelan**: < `dumpBinDrop` (8) bin per 10 mnt dan dump tidak terkonfirmasi — kalau dump, exit rules yang memutuskan;
 - **bukan rebound**: active bin ≤ low 10 menit + `reshapeReboundToleranceBins`;
 - PnL > `reshapeMinPnlPct` (−12%) — terlalu dekat SL, biarkan SL;
