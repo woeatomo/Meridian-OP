@@ -110,6 +110,18 @@ export const config = {
     failOpen:        u.reboundFailOpen === true,
     boost:           Number(u.reboundBoost           ?? 0.25),
   },
+  // ─── Paper trading (shadow mode only) ───
+  // With shadowMode on and paperBalanceSol > 0, entries open virtual
+  // positions against a virtual SOL balance (the real wallet may be empty),
+  // valued from live pool prices and closed by the same exit rules.
+  // Ledger: paper-trades.json; report: `node cli.js paper-report`.
+  paper: {
+    enabled:     u.shadowMode !== false && Number(u.paperBalanceSol) > 0,
+    balanceSol:  Number(u.paperBalanceSol ?? 0),
+    feeMult:     Number(u.paperFeeMult ?? 1),         // scales the fee estimate
+    swapCostPct: Number(u.paperSwapCostPct ?? 0.5),   // cost to sell the token side at close
+    pollSec:     Number(u.paperPollSec ?? 60),        // price/exit check cadence
+  },
   // ─── Risk Limits ─────────────────────────
   risk: {
     maxPositions:    u.maxPositions    ?? 3,

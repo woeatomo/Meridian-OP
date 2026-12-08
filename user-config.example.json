@@ -5,9 +5,14 @@
     "maxTvl null = no upper TVL limit (only editable in this file, not via the Telegram menu).",
     "shadowMode: true forces DRY_RUN; set false and remove DRY_RUN=true only when ready for live trading.",
     "The previous LLM/server-driven implementation is archived on the local legacy branch.",
-    "Profile: established tokens (>=72h old, 500K-30M mcap) that have proven they recover after dips (rebound filter). timeframe 4h: minVolume and minFeeActiveTvlRatio are per 4h window."
+    "Profile: established tokens (>=72h old, 500K-30M mcap) that have proven they recover after dips (rebound filter). timeframe 4h: minVolume and minFeeActiveTvlRatio are per 4h window.",
+    "Paper trading: with shadowMode true and paperBalanceSol > 0 the bot trades a virtual SOL balance (real wallet may be empty) and logs PnL to paper-trades.json. Report: node cli.js paper-report. Fees are an estimate (paperFeeMult scales it)."
   ],
   "shadowMode": true,
+  "paperBalanceSol": 2,
+  "paperFeeMult": 1,
+  "paperSwapCostPct": 0.5,
+  "paperPollSec": 60,
   "walletAddress": "",
   "scanEnabled": true,
   "screeningIntervalMin": 15,

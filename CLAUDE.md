@@ -15,6 +15,7 @@ Branch `op-xllm`: the app is a fully deterministic bot. Entries come from the po
 - `standalone/scanner.js`: primary entry source — Meteora pool discovery → rank (fee/active-TVL, wallet boost) → deep screen top N → entry filter.
 - `standalone/entry-filter.js`: no entry into a falling token (5m candles; `entryFilterEnabled` toggle; fail-open without candles).
 - `standalone/rebound-filter.js`: only tokens with proven dip recovery (1h candles; `reboundFilterEnabled` toggle; fail-closed without history unless `reboundFailOpen`).
+- `standalone/paper.js`: paper trading in shadow mode (`paperBalanceSol` > 0): virtual balance/positions, live-price marking, same exit rules, `paper-trades.json` ledger, `paper-report`/`paper-reset` CLI.
 - `standalone/balances.js`, `standalone/rpc.js`: standard RPC balances, cached prices, read fallback.
 - `standalone/transactions.js`: in-process priority queue for wallet writes; exits precede queued entries.
 - `tools/executor.js`: deploy/close/claim/swap dispatch, transaction preflight checks, notifications, post-close swaps.
@@ -32,7 +33,7 @@ Branch `op-xllm`: the app is a fully deterministic bot. Entries come from the po
 - Entries come from the scanner and (optionally) wallet convergence; both go through `enterCandidate` (serialized), full screening, the entry filter, the rebound filter (when enabled) and `finalRecheck`. Token age is filtered in the discovery query (`discoveryFilters`). The bot must keep running with zero smart wallets. The CLI `scan` command is read-only — never add a CLI deploy bypass.
 - OOR: left side closes after `outOfRangeWaitMinutes` (state.js); right side is timer-only `oorRightWaitMinutes` (exit-rules.js rule 4). Only OOR-left closes count toward the repeated-OOR cooldown (`pool-memory.js#isOorCloseReason`).
 - Jupiter referral defaults to 0 bps; only env vars enable it.
-- `shadowMode` forces `DRY_RUN=true` across transaction paths.
+- `shadowMode` forces `DRY_RUN=true` across transaction paths. Paper trading exists only under shadow mode and never signs or sends; it replaces wallet balance/position reads for entry gates only.
 - Missing data must not be interpreted as empty positions or spendable funds.
 - Keep entry screening independent of exit polling. Serialize wallet mutations through the existing queue.
 - Preserve `before_submit` and `on_prepared` hooks and persisted attempt recovery.

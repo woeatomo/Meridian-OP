@@ -27,6 +27,8 @@ Commands:
   blacklist add --mint ADDRESS [--reason TEXT]
   blacklist remove --mint ADDRESS
   performance [--hours NUMBER]     Read local closed-position history
+  paper-report                    Paper trading results (shadow + paperBalanceSol)
+  paper-reset                     Start a new paper ledger with paperBalanceSol
   config                          Show non-secret strategy and threshold settings
   help
 
@@ -118,7 +120,23 @@ async function main() {
       if (!Number.isFinite(hours) || hours <= 0) throw new Error('--hours must be positive');
       return out({ summary: getPerformanceSummary(), recent: getPerformanceHistory({ hours }) });
     }
-    case 'config': return out({ shadowMode: config.standalone.shadow, scanner: config.scanner, entryFilter: config.entryFilter, reboundFilter: config.reboundFilter, risk: config.risk, screening: config.screening, management: config.management, strategy: config.strategy, schedule: config.schedule });
+    case 'paper-report': {
+      const { PaperBook, summarizePaper } = await import('./standalone/paper.js');
+      const data = new PaperBook().load();
+      const r = t => ({ pair: t.pair, pool: t.pool, opened: new Date(t.opened_at).toISOString(), amount_sol: t.amount_sol, pnl_sol: t.pnl_sol, pnl_pct: t.realized_pnl_pct, fees_sol: t.fees_sol, price_change_pct: t.price_change_pct, hold_min: t.hold_min, reason: t.reason });
+      return out({
+        enabled: config.paper.enabled,
+        summary: summarizePaper(data),
+        open: data.open.map(p => ({ pair: p.pair, pool: p.pool, amount_sol: p.amount_sol, pnl_pct: p.pnl_pct, peak_pnl_pct: p.peak_pnl_pct, fees_sol: Math.round((p.fees_sol ?? 0) * 1e4) / 1e4, oor: p.oor_side, age_min: Math.round((Date.now() - p.opened_at) / 60000) })),
+        recent_closed: data.closed.slice(-20).reverse().map(r),
+      });
+    }
+    case 'paper-reset': {
+      const { PaperBook } = await import('./standalone/paper.js');
+      const data = new PaperBook().reset();
+      return out({ reset: true, balance: data.balance, note: 'Mints entered recently stay blocked for up to 24h by the monitor attempt record.' });
+    }
+    case 'config': return out({ shadowMode: config.standalone.shadow, scanner: config.scanner, entryFilter: config.entryFilter, reboundFilter: config.reboundFilter, paper: config.paper, risk: config.risk, screening: config.screening, management: config.management, strategy: config.strategy, schedule: config.schedule });
     default: throw new Error(`Unknown command "${cmd}". Run meridian help. Legacy commands are archived on the legacy branch.`);
   }
 }

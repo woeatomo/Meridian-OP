@@ -52,3 +52,7 @@ discord-signals.json
 wallet-monitor-state.json
 wallet-monitor-state.json.tmp
 standalone.lock
+
+# Paper trading ledger (shadow mode)
+paper-trades.json
+paper-trades.json.tmp

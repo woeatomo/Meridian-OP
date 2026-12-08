@@ -20,6 +20,7 @@ import { assessRebound, analyzeDips } from "../standalone/rebound-filter.js";
 import { discoveryFilters } from "../standalone/scanner.js";
 import { isOorCloseReason } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
+import { PaperBook, valueAt, sideAt, markPosition, evaluateExit, summarizePaper } from "../standalone/paper.js";
 
 const options = {
   walletThreshold: 2,
@@ -427,6 +428,46 @@ console.log("\n[11] rebound filter + token age in discovery");
   });
   check("rebound gate rejects a non-recovering pool", res.rejected.some(r => r.reason === "rebound filter: bleed"));
   check("rebound boost picks the more resilient pass", res.candidate?.mint === Z && res.candidate.recovery_rate === 1);
+}
+
+console.log("\n[12] paper trading — virtual balance, model, exits, ledger");
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paper-"));
+  const book = new PaperBook(path.join(dir, "paper.json"), { balanceSol: 2, swapCostPct: 0.5 });
+  const T = Date.UTC(2026, 0, 1);
+  const mgmt = { stopLossPct: -20, takeProfitPct: null, trailingTakeProfit: true, trailingTriggerPct: 3, trailingDropPct: 1.5,
+    outOfRangeWaitMinutes: 30, oorRightWaitMinutes: 60, minFeePerTvl24h: 5, minAgeBeforeYieldCheck: 60 };
+  check("new ledger starts at paperBalanceSol", book.balance() === 2);
+  const pos = book.open({ mint: "MintPaper1111", pool: "PoolP", pair: "P/SOL", amount_sol: 0.8, entry_price: 1, bin_step: 100, bins_below: 69, now: T });
+  check("open deducts the virtual balance", book.balance() === 1.2 && book.openPositions().length === 1);
+  let threw = false; try { book.open({ mint: "MintBig", pool: "PoolB", amount_sol: 5, entry_price: 1, bin_step: 100, bins_below: 69 }); } catch { threw = true; }
+  check("cannot open more than the free paper balance", threw);
+  check("value at entry = deposit; above range keeps SOL", Math.abs(valueAt(pos, 1).value - 0.8) < 1e-9 && valueAt(pos, 1.5).tokens === 0);
+  check("range sides", sideAt(pos, 1.02) === "right" && sideAt(pos, 0.4) === "left" && sideAt(pos, 0.9) === null);
+
+  const p = { ...pos };
+  markPosition(p, { price: 0.95, feePctPerDay: 24, now: T + 60 * 60_000, mgmt, feeMult: 1 });
+  check("fees accrue in range (capped gap)", p.fees_sol > 0 && p.fees_sol < 0.8 * 0.24 * (10 / 1440) + 1e-9);
+  check("in range → no exit", evaluateExit(p, mgmt, T + 61 * 60_000) === null);
+  markPosition(p, { price: 0.45, feePctPerDay: 24, now: T + 62 * 60_000, mgmt, feeMult: 1 });
+  check("OOR left waits for its timer", p.oor_side === "left" && !/OOR left/.test(evaluateExit({ ...p, pnl_pct: -5 }, mgmt, T + 70 * 60_000) ?? ""));
+  check("OOR left closes after outOfRangeWaitMinutes", /OOR left/.test(evaluateExit({ ...p, pnl_pct: -5 }, mgmt, T + 93 * 60_000) ?? ""));
+  check("stop loss uses the same threshold", /stop loss/.test(evaluateExit({ ...p, pnl_pct: -25 }, mgmt, T + 63 * 60_000) ?? ""));
+  check("trailing TP after peak and drop", /trailing/.test(evaluateExit({ ...p, oor_side: null, trailing_active: true, peak_pnl_pct: 5, pnl_pct: 3 }, mgmt, T) ?? ""));
+  check("OOR right is timer-only", evaluateExit({ ...p, oor_side: "right", pnl_pct: 0, oor_since: T }, mgmt, T + 59 * 60_000) === null
+    && /OOR right/.test(evaluateExit({ ...p, oor_side: "right", pnl_pct: 0, oor_since: T }, mgmt, T + 60 * 60_000) ?? ""));
+  check("low yield only after min age, unknown yield never closes",
+    /low yield/.test(evaluateExit({ ...p, oor_side: null, pnl_pct: 0, fee_per_tvl_24h: 1 }, mgmt, T + 61 * 60_000) ?? "")
+    && evaluateExit({ ...p, oor_side: null, pnl_pct: 0, fee_per_tvl_24h: 1 }, mgmt, T + 30 * 60_000) === null
+    && evaluateExit({ ...p, oor_side: null, pnl_pct: 0, fee_per_tvl_24h: null }, mgmt, T + 600 * 60_000) === null);
+
+  book.update([p]);
+  const t = book.close(p.id, "OOR left (31m)", { now: T + 93 * 60_000 });
+  check("close realizes value with swap cost and frees the balance", t && t.pnl_sol < 0 && book.balance() > 1.2 && book.openPositions().length === 0);
+  const s = summarizePaper(book.load(), T + 100 * 60_000);
+  check("report counts trades and reasons", s.closed_trades === 1 && s.wins === 0 && s.by_reason["OOR left"]?.trades === 1 && s.equity_sol === book.balance());
+  check("reset restores the starting balance", book.reset().balance === 2 && book.load().closed.length === 0);
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);

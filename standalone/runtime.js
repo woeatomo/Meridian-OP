@@ -29,6 +29,7 @@ import { getTrackedPositions, confirmPeak, updatePnlAndCheckExits, registerExitS
 import { recordPositionSnapshot } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 import { startAdmin } from "./telegram-admin.js";
+import { PaperBook, markPosition, evaluateExit, summarizePaper } from "./paper.js";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -41,6 +42,9 @@ let manageBusy = false;
 let pollBusy = false;
 let pursuing = false;
 let scanBusy = false;
+let paperBusy = false;
+// Paper trading (shadow + paperBalanceSol > 0): virtual balance and positions.
+let paper = null;
 const timers = {};
 const signalQueue = [];
 const scanStats = { runs: 0, entries: 0, last: null };
@@ -55,6 +59,17 @@ function serializeEntry(fn) {
 }
 
 const finish = (signal, reason) => finishSignal(store, signal, reason, config.standalone);
+
+// Entry gates read the paper ledger instead of the wallet when paper trading.
+// Same shapes as getMyPositions / getWalletBalances.
+async function readPositions() {
+  if (paper) return { positions: paper.openPositions().map(p => ({ position: p.id, pool: p.pool, base_mint: p.mint })) };
+  return getMyPositions({ force: true }).catch(() => null);
+}
+async function readBalances() {
+  if (paper) return { sol: paper.balance() };
+  return getWalletBalances({ force: true, nativeOnly: true });
+}
 
 function lpWalletCount() {
   try { return listSmartWallets().wallets.filter(w => !w.type || w.type === "lp").length; }
@@ -132,7 +147,7 @@ async function attemptEntry(signal) {
   }
 
   // A failed position read is unavailable data, never "no positions".
-  const positions = await getMyPositions({ force: true }).catch(() => null);
+  const positions = await readPositions();
   if (!positions || positions.error || !Array.isArray(positions.positions)) return "position read unavailable";
   if (positions.positions.length >= config.risk.maxPositions) {
     finish(signal, "portfolio full");
@@ -185,7 +200,7 @@ async function enterCandidate({ mint, screened, signal = null, wallets = [], lab
   const gate = await finalRecheck(signal, screened);
   if (gate) return { ok: false, reason: gate };
 
-  const balances = await getWalletBalances({ force: true, nativeOnly: true });
+  const balances = await readBalances();
   if (balances.error || !Number.isFinite(balances.sol)) return { ok: false, reason: "balance read unavailable" };
   if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) {
     return { ok: false, reason: "insufficient spendable SOL", terminal: true };
@@ -194,6 +209,7 @@ async function enterCandidate({ mint, screened, signal = null, wallets = [], lab
 
   const pool = screened.pool;
   const binsBelow = computeBinsBelow(pool.volatility);
+  if (paper) return enterPaper({ mint, screened, signal, wallets, label, amountY, binsBelow, attempt });
   // Checkpoint before building anything: a crash mid-sequence leaves a
   // recovery pointer instead of a silent duplicate-entry risk.
   store.data.attempts[mint] = {
@@ -244,6 +260,34 @@ async function enterCandidate({ mint, screened, signal = null, wallets = [], lab
   return { ok: false, reason: `deploy failed (${record.error})` };
 }
 
+// Paper entry: a virtual position at the fresh pool price. Recorded as a
+// "proposed" attempt so the mint is not re-entered while it is held/recent.
+async function enterPaper({ mint, screened, signal, wallets, label, amountY, binsBelow, attempt }) {
+  const pool = screened.pool;
+  let price;
+  try { price = Number((await poolDetail(pool.pool_address)).pool_price); }
+  catch (e) { return { ok: false, reason: `fresh pool read failed (${e.message})` }; }
+  const symbol = screened.token?.symbol || pool.token_x?.symbol || mint.slice(0, 6);
+  let pos;
+  try {
+    pos = paper.open({
+      mint, pool: pool.pool_address, pair: `${symbol}/SOL`, label,
+      amount_sol: amountY, entry_price: price, bin_step: Number(pool.dlmm_params?.bin_step),
+      bins_below: binsBelow, shape: config.strategy.strategy,
+    });
+  } catch (e) {
+    return { ok: false, reason: `paper entry failed (${e.message})` };
+  }
+  store.data.attempts[mint] = {
+    at: Date.now(), mint, pool: pool.pool_address, wallets, source: signal ? "wallet" : "scan",
+    status: "proposed", failures: attempt?.failures ?? 0, position: pos.id, txs: [], amountSol: amountY, paper: true,
+  };
+  store.save();
+  log("entry", `[PAPER] Opened ${amountY} SOL → ${pos.pair} pool ${pool.pool_address.slice(0, 8)} @ ${price} (${binsBelow} bins below, ${label}) | paper balance ${paper.balance()} SOL`);
+  void notify(`📝 Paper entry: ${amountY} SOL → ${pos.pair} (${pool.pool_address.slice(0, 8)}, ${label})`);
+  return { ok: true, status: "proposed" };
+}
+
 // Immediate pre-entry conditions: for wallet-triggered entries the triggering
 // wallets still hold their exposure; for every entry the market has not run
 // away since screening, the entry filter sees no live dump, and spendable
@@ -271,7 +315,7 @@ async function finalRecheck(signal, screened) {
   // No entry into a falling token (toggle: entryFilterEnabled; fail-open on missing candles).
   const filter = await checkEntry(screened.pool.pool_address);
   if (filter.block) return filter.reason;
-  const balances = await getWalletBalances({ force: true, nativeOnly: true });
+  const balances = await readBalances();
   if (balances.error || !Number.isFinite(balances.sol)) return "balance read unavailable";
   if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) return "insufficient spendable SOL";
   return null;
@@ -287,14 +331,14 @@ export async function scanCycle({ dryRunOnly = false } = {}) {
   try {
     return await serializeEntry(async () => {
       scanStats.runs++;
-      const positions = await getMyPositions({ force: true }).catch(() => null);
+      const positions = await readPositions();
       if (!positions || positions.error || !Array.isArray(positions.positions)) {
         return (scanStats.last = "position read unavailable");
       }
       if (positions.positions.length >= config.risk.maxPositions) {
         return (scanStats.last = `portfolio full (${positions.positions.length}/${config.risk.maxPositions})`);
       }
-      const balances = await getWalletBalances({ force: true, nativeOnly: true });
+      const balances = await readBalances();
       if (balances.error || !Number.isFinite(balances.sol)) return (scanStats.last = "balance read unavailable");
       if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) {
         return (scanStats.last = `insufficient SOL (${balances.sol.toFixed(3)})`);
@@ -412,6 +456,44 @@ function startPnlPoller() {
   }, pollMs);
 }
 
+// Paper exits: mark each virtual position at the live pool price and apply the
+// same exit rules. An unreadable pool is skipped (never treated as a price).
+// fee_active_tvl_ratio is read on the 30m window (% per 30m) → ×48 per day.
+export async function paperTick() {
+  if (!paper || paperBusy || shuttingDown) return null;
+  paperBusy = true;
+  try {
+    const marked = [];
+    for (const p of paper.openPositions()) {
+      let d;
+      try { d = await poolDetail(p.pool, "30m"); }
+      catch (e) { log("paper_warn", `${p.pair}: pool read failed (${e.message}) — holding`); continue; }
+      const price = Number(d.pool_price);
+      if (!(price > 0)) continue;
+      const ratio = Number(d.fee_active_tvl_ratio);
+      marked.push(markPosition(p, { price, feePctPerDay: Number.isFinite(ratio) ? ratio * 48 : null }));
+    }
+    if (marked.length) paper.update(marked);
+    for (const p of marked) {
+      const reason = evaluateExit(p);
+      if (!reason) continue;
+      const t = paper.close(p.id, reason);
+      if (!t) continue;
+      log("paper", `[PAPER] Closed ${t.pair}: ${t.reason} | ${t.pnl_sol >= 0 ? "+" : ""}${t.pnl_sol} SOL (${t.realized_pnl_pct}%, fees ${t.fees_sol}, price ${t.price_change_pct}%, ${t.hold_min}m) | balance ${paper.balance()} SOL`);
+      void notify(`📝 Paper close ${t.pair}: ${t.reason}\nPnL ${t.pnl_sol >= 0 ? "+" : ""}${t.pnl_sol} SOL (${t.realized_pnl_pct}%) in ${t.hold_min}m`);
+    }
+    return marked.length;
+  } finally {
+    paperBusy = false;
+  }
+}
+
+function paperHeartbeat() {
+  if (!paper) return "";
+  const s = summarizePaper(paper.load());
+  return ` | paper equity=${s.equity_sol} (${s.equity_change_pct}%) open=${s.open_positions} closed=${s.closed_trades} win=${s.win_rate_pct ?? "n/a"}%`;
+}
+
 // ─── Lifecycle ───────────────────────────────────────────────────────────────
 
 function startHeartbeat() {
@@ -420,7 +502,7 @@ function startHeartbeat() {
     const active = Object.values(store.data.signals).filter(s => !s.done).length;
     const pending = Object.keys(store.data.pending).length;
     const lag = stats.lastLagMs != null ? `${(stats.lastLagMs / 1000).toFixed(1)}s` : "n/a";
-    log("heartbeat", `mode=${config.standalone.shadow ? "shadow" : "live"} | scan runs=${scanStats.runs} entries=${scanStats.entries} last=${scanStats.last ?? "n/a"} | wallets=${lpWalletCount()} monitor tx=${stats.transactions ?? 0} entries=${stats.entries ?? 0} lag=${lag} pending=${pending} errors=${stats.errors ?? 0} | signals active=${active} queued=${signalQueue.length}`);
+    log("heartbeat", `mode=${config.standalone.shadow ? "shadow" : "live"} | scan runs=${scanStats.runs} entries=${scanStats.entries} last=${scanStats.last ?? "n/a"} | wallets=${lpWalletCount()} monitor tx=${stats.transactions ?? 0} entries=${stats.entries ?? 0} lag=${lag} pending=${pending} errors=${stats.errors ?? 0} | signals active=${active} queued=${signalQueue.length}${paperHeartbeat()}`);
     store.prune();
     store.save();
   }, 60_000);
@@ -455,6 +537,12 @@ async function shutdown(signalName) {
 export async function startStandalone() {
   if (!config.standalone.monitorRpcUrl) throw new Error("Standalone requires RPC_URL or MONITOR_RPC_URL");
   acquireLock();
+
+  if (config.paper.enabled) {
+    paper = new PaperBook();
+    const s = summarizePaper(paper.load());
+    log("runtime", `PAPER TRADING on — virtual balance ${s.balance_free} SOL free, ${s.open_positions} open, ${s.closed_trades} closed (ledger paper-trades.json)`);
+  }
 
   store = new MonitorStore(undefined, { eventRetentionMs: config.scanner.walletBoostWindowMin * 60_000 });
   for (const [mint, attempt] of Object.entries(store.data.attempts)) {
@@ -491,6 +579,7 @@ export async function startStandalone() {
     setTimeout(() => { void scanCycle(); }, 15_000); // first pass after startup settles
   }
   startPnlPoller();
+  if (paper) timers.paper = setInterval(() => { void paperTick(); }, Math.max(10, config.paper.pollSec) * 1000);
   startHeartbeat();
   void manageOnce();
   stopAdmin = startAdmin({
@@ -499,7 +588,7 @@ export async function startStandalone() {
     scanStatus: () => ({ ...scanStats, enabled: config.scanner.enabled, intervalMin: config.scanner.intervalMin }),
   });
 
-  void notify(`🤖 Meridian started — ${config.standalone.shadow ? "SHADOW (nothing submitted)" : "LIVE"}\nScanner: ${config.scanner.enabled ? `every ${config.scanner.intervalMin}m` : "OFF"} | smart wallets: ${walletCount} (support) | exits: ${config.pnl.pollIntervalSec}s poller`);
+  void notify(`🤖 Meridian started — ${config.standalone.shadow ? `SHADOW (nothing submitted)${paper ? `, PAPER ${paper.balance()} SOL` : ""}` : "LIVE"}\nScanner: ${config.scanner.enabled ? `every ${config.scanner.intervalMin}m` : "OFF"} | smart wallets: ${walletCount} (support) | exits: ${config.pnl.pollIntervalSec}s poller`);
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
