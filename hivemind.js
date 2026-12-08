@@ -310,6 +310,7 @@ function inferLessonSourceType(lesson) {
 
 export async function pushHiveLesson(lesson) {
   if (!isHiveMindEnabled()) return null;
+  if (process.env.PAPER_TRADING === "true") return null; // Meridian-OP: paper results never reach shared learning
   const body = buildLessonEvent(lesson);
   if (!body) return null;
   try {
@@ -335,6 +336,7 @@ function shouldCountInAdjustedWinRate(closeReason) {
 
 export async function pushHivePerformanceEvent(perf) {
   if (!isHiveMindEnabled()) return null;
+  if (process.env.PAPER_TRADING === "true") return null; // Meridian-OP: paper results never reach shared learning
   try {
     return await requestJson("/api/hivemind/performance/push", {
       method: "POST",

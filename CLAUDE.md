@@ -463,7 +463,7 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
   performance tagged `paper: true`) are paper-aware. Fees are an estimate: pool fees/TVL (1h) × value × minutes in range ×
   `paperFeeMultiplier`, gaps capped at 15 min. Reshape stays a DRY_RUN no-op. Startup refuses when `state.json` has open
   real positions (`paperIsolationError`) — run paper in its own folder. Telegram messages get a `[PAPER]` prefix.
-  `cli.js paper` (status) / `cli.js paper --reset [--sol N] [--usdc N]`.
+  HiveMind lesson/performance pushes are skipped. `cli.js paper` (status) / `cli.js paper --reset [--sol N] [--usdc N]`.
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)
