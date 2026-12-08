@@ -21,6 +21,9 @@ const ENV_PATH = repoPath(".env");
 export const ADMIN_COMMANDS = [
   { command: "menu", description: "Open the settings console" },
   { command: "status", description: "Bot status, monitor stats, positions" },
+  { command: "rpc", description: "RPC & data API health (latency, slot, errors)" },
+  { command: "candidate", description: "Last scan: candidates, key metrics, why not entered" },
+  { command: "position", description: "Active positions: entry, PnL SOL/%, range, yield" },
   { command: "wallets", description: "List monitored wallets" },
   { command: "addwallet", description: "Add a monitored wallet: /addwallet <address> <name>" },
   { command: "removewallet", description: "Remove a monitored wallet: /removewallet <address>" },
@@ -286,6 +289,8 @@ function rootKeyboard() {
   const mode = `🌑 Shadow: ${config.standalone.shadow ? "ON" : "OFF"}`;
   return [
     [{ text: "👛 Wallets", callback_data: "s:wallets" }, { text: "🖥 Status", callback_data: "s:status" }],
+    [{ text: "🔎 Candidates", callback_data: "s:candidate" }, { text: "📊 Positions", callback_data: "s:position" }],
+    [{ text: "📡 RPC health", callback_data: "s:rpchealth" }],
     ...SECTIONS.map(s => [{ text: s.title, callback_data: `s:${s.id}` }]),
     [{ text: "🔑 Bot key", callback_data: "s:key" }, { text: mode, callback_data: "m:shadow" }],
     [{ text: "♻️ Restart bot", callback_data: "m:restart" }],
@@ -371,6 +376,35 @@ async function viewSection(sectionId, note = "") {
       ],
     );
   }
+  if (sectionId === "candidate" || sectionId === "candidatescan") {
+    const preview = sectionId === "candidatescan";
+    if (preview) await render("🔎 <b>Candidates</b>\n\nScanning (read-only, no entry)…", []);
+    let text;
+    try {
+      text = adminContext.candidateView ? await adminContext.candidateView({ preview }) : "🔎 <b>Candidates</b>\n\nScanner is not running in this process.";
+    } catch (e) { text = `🔎 <b>Candidates</b>\n\n⚠️ ${e.message}`; }
+    return void await render(clip(text), [
+      [{ text: "🔎 Scan now (read-only)", callback_data: "s:candidatescan" }, { text: "🔄 Refresh", callback_data: "s:candidate" }],
+      [{ text: "← Back", callback_data: "s:root" }],
+    ]);
+  }
+  if (sectionId === "position") {
+    let text;
+    try {
+      text = adminContext.positionView ? await adminContext.positionView() : "📊 <b>Positions</b>\n\nBot is not running in this process.";
+    } catch (e) { text = `📊 <b>Positions</b>\n\n⚠️ ${e.message}`; }
+    return void await render(clip(text), [[{ text: "🔄 Refresh", callback_data: "s:position" }, { text: "← Back", callback_data: "s:root" }]]);
+  }
+  if (sectionId === "rpchealth") {
+    let text;
+    try {
+      const { rpcHealthReport, formatRpcHealth } = await import("./rpc-health.js");
+      text = formatRpcHealth(await rpcHealthReport(), adminContext.monitor?.stats ?? null);
+    } catch (e) {
+      text = `📡 <b>RPC health</b>\n\n⚠️ Check failed (${e.name || "error"})`;
+    }
+    return void await render(text, [[{ text: "🔄 Refresh", callback_data: "s:rpchealth" }, { text: "← Back", callback_data: "s:root" }]]);
+  }
   if (sectionId === "status") {
     return void await render(await statusText(), [[{ text: "🔄 Refresh", callback_data: "s:status" }, { text: "← Back", callback_data: "s:root" }]]);
   }
@@ -379,6 +413,10 @@ async function viewSection(sectionId, note = "") {
   const menu = sectionMenu(section);
   await render(note ? `${menu.text}\n\n${note}` : menu.text, menu.keyboard);
 }
+
+// Telegram messages are capped at 4096 characters. Cut at a line break: every
+// view line closes its own HTML tags, so the result stays valid markup.
+const clip = text => (text.length > 3900 ? `${text.slice(0, text.lastIndexOf("\n", 3880))}\n…` : text);
 
 const hostOf = url => { try { return new URL(url).host; } catch { return "?"; } };
 
@@ -572,9 +610,18 @@ async function handleText(text) {
       consoleMessageId = null;
       lastRenderSig = null;
     }
-    return void await viewRoot("Commands: /addwallet <address> <name> · /removewallet <address> · /wallets · /status · /cancel");
+    return void await viewRoot("Commands: /addwallet <address> <name> · /removewallet <address> · /wallets · /status · /candidate · /position · /rpc · /cancel");
   }
   if (cmd === "/status") return void await viewSection("status");
+  const typed = { "/rpc": "rpchealth", "/candidate": "candidate", "/candidates": "candidate", "/position": "position", "/positions": "position" }[cmd];
+  if (typed) {
+    // A typed command must be visible: reuse the console only when it is fresh.
+    if (consoleMessageId != null && Date.now() - lastRenderAt > STALE_CONSOLE_MS) {
+      consoleMessageId = null;
+      lastRenderSig = null;
+    }
+    return void await viewSection(typed);
+  }
   if (cmd === "/wallets") return void await viewSection("wallets");
   if (cmd === "/addwallet") {
     const address = args[0];
@@ -590,12 +637,14 @@ async function handleText(text) {
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────
 
-const adminContext = { monitor: null, activeSignals: null, scanStatus: null };
+const adminContext = { monitor: null, activeSignals: null, scanStatus: null, candidateView: null, positionView: null };
 
 // Exposed for the menu-schema tests in test/cleanup.test.js.
 export const _test = { SECTIONS, byKey, editHint, validate, sectionMenu, fmtValue };
 
-export function startAdmin({ monitor = null, activeSignals = null, scanStatus = null } = {}) {
+export function startAdmin({ monitor = null, activeSignals = null, scanStatus = null, candidateView = null, positionView = null } = {}) {
+  adminContext.candidateView = candidateView;
+  adminContext.positionView = positionView;
   adminContext.monitor = monitor;
   adminContext.activeSignals = activeSignals;
   adminContext.scanStatus = scanStatus;

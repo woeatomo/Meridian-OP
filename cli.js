@@ -16,6 +16,7 @@ Commands:
   entry-check --pool ADDRESS      Run the entry filter (falling-token check) on a pool
   rebound-check --pool ADDRESS    Run the rebound filter (proven dip recovery) on a pool
   active-bin --pool ADDRESS       Read the current on-chain bin
+  rpc-health                      Probe configured RPC endpoints and data APIs
   manage                          Run one deterministic management pass
   close --position ADDRESS [--reason TEXT] [--skip-swap]
   claim --position ADDRESS
@@ -120,6 +121,7 @@ async function main() {
       if (!Number.isFinite(hours) || hours <= 0) throw new Error('--hours must be positive');
       return out({ summary: getPerformanceSummary(), recent: getPerformanceHistory({ hours }) });
     }
+    case 'rpc-health': return out(await (await import('./standalone/rpc-health.js')).rpcHealthReport());
     case 'paper-report': {
       const { PaperBook, summarizePaper } = await import('./standalone/paper.js');
       const data = new PaperBook().load();

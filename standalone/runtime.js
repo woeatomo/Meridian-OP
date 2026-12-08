@@ -25,11 +25,12 @@ import { exposureStillPresent } from "./events.js";
 import { getMyPositions } from "../tools/dlmm.js";
 import { executeTool } from "../tools/executor.js";
 import { getWalletBalances } from "../tools/wallet.js";
-import { getTrackedPositions, confirmPeak, updatePnlAndCheckExits, registerExitSignal, syncOpenPositions } from "../state.js";
+import { getTrackedPositions, getTrackedPosition, confirmPeak, updatePnlAndCheckExits, registerExitSignal, syncOpenPositions } from "../state.js";
 import { recordPositionSnapshot } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 import { startAdmin } from "./telegram-admin.js";
 import { PaperBook, markPosition, evaluateExit, summarizePaper } from "./paper.js";
+import { paperPositionRows, livePositionRows, formatPositions, formatCandidates, prefilterCounts } from "./views.js";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -48,6 +49,10 @@ let paper = null;
 const timers = {};
 const signalQueue = [];
 const scanStats = { runs: 0, entries: 0, last: null };
+// For Telegram /candidate: the last completed scan and the last pre-scan stop.
+let lastScan = null;
+let lastGate = null;
+let previewBusy = false;
 
 // Wallet signals and the scanner share one entry path; serialize it so two
 // sources can never race into a double deploy.
@@ -332,24 +337,22 @@ export async function scanCycle({ dryRunOnly = false } = {}) {
     return await serializeEntry(async () => {
       scanStats.runs++;
       const positions = await readPositions();
+      const gate = reason => { lastGate = { at: Date.now(), reason }; return (scanStats.last = reason); };
       if (!positions || positions.error || !Array.isArray(positions.positions)) {
-        return (scanStats.last = "position read unavailable");
+        return gate("position read unavailable");
       }
       if (positions.positions.length >= config.risk.maxPositions) {
-        return (scanStats.last = `portfolio full (${positions.positions.length}/${config.risk.maxPositions})`);
+        return gate(`portfolio full (${positions.positions.length}/${config.risk.maxPositions})`);
       }
       const balances = await readBalances();
-      if (balances.error || !Number.isFinite(balances.sol)) return (scanStats.last = "balance read unavailable");
+      if (balances.error || !Number.isFinite(balances.sol)) return gate("balance read unavailable");
       if (balances.sol < config.management.minSolToOpen + config.management.gasReserve) {
-        return (scanStats.last = `insufficient SOL (${balances.sol.toFixed(3)})`);
+        return gate(`insufficient SOL (${balances.sol.toFixed(3)})`);
       }
+      lastGate = null;
 
-      const scan = await scanOnce({
-        events: store.data.events,
-        heldPools: new Set(positions.positions.map(p => p.pool)),
-        heldMints: new Set(positions.positions.map(p => p.base_mint).filter(Boolean)),
-        attempts: store.data.attempts,
-      });
+      const scan = await scanOnce(scanContext(positions));
+      lastScan = snapshot(scan, false);
       if (!scan.candidate) {
         const top = scan.rejected.slice(-3).map(r => r.reason).join("; ");
         log("scan", `No entry — ${scan.considered} pools discovered, ${scan.ranked} ranked${top ? ` (latest rejects: ${top})` : ""}`);
@@ -363,6 +366,7 @@ export async function scanCycle({ dryRunOnly = false } = {}) {
         wallets: [],
         label: c.support > 0 ? `scanner, ${c.support} wallet(s) support` : "scanner",
       });
+      lastScan.selectedOutcome = outcome.ok ? (outcome.status === "proposed" ? (paper ? "paper position opened" : "shadow proposal recorded") : "entered") : outcome.reason;
       if (outcome.ok) scanStats.entries++;
       else log("scan", `Entry not made for ${c.mint.slice(0, 8)}: ${outcome.reason}`);
       return (scanStats.last = outcome.ok ? outcome.status : outcome.reason);
@@ -374,6 +378,55 @@ export async function scanCycle({ dryRunOnly = false } = {}) {
   } finally {
     scanBusy = false;
   }
+}
+
+function scanContext(positions) {
+  return {
+    events: store.data.events,
+    heldPools: new Set(positions.positions.map(p => p.pool)),
+    heldMints: new Set(positions.positions.map(p => p.base_mint).filter(Boolean)),
+    attempts: store.data.attempts,
+  };
+}
+
+function snapshot(scan, readOnly) {
+  return {
+    at: Date.now(), readOnly,
+    considered: scan.considered, ranked: scan.ranked, deepScreened: scan.deepScreened ?? config.scanner.deepScreenCount,
+    evaluated: scan.evaluated ?? [],
+    prefilter: prefilterCounts(scan.rejected, scan.evaluated),
+    selectedOutcome: readOnly && scan.candidate ? "read-only preview (no entry)" : null,
+  };
+}
+
+// ─── Telegram views: /candidate and /position ───────────────────────────────
+
+/** Text for /candidate. preview=true runs a fresh read-only scan first (never enters). */
+export async function candidateView({ preview = false } = {}) {
+  if (preview && store && !previewBusy) {
+    previewBusy = true;
+    try {
+      const positions = await readPositions();
+      if (!positions || positions.error || !Array.isArray(positions.positions)) throw new Error("position read unavailable");
+      lastScan = snapshot(await scanOnce(scanContext(positions)), true);
+    } catch (e) {
+      return `${formatCandidates(lastScan, lastGate)}\n\n⚠️ Preview scan failed: ${e.message}`;
+    } finally {
+      previewBusy = false;
+    }
+  }
+  return formatCandidates(lastScan, lastGate);
+}
+
+/** Text for /position: paper positions in paper mode, otherwise the wallet's. */
+export async function positionView() {
+  if (paper) {
+    const data = paper.load();
+    return formatPositions(paperPositionRows(data.open), { mode: "paper", summary: summarizePaper(data) });
+  }
+  const live = await getMyPositions({ force: true, silent: true }).catch(e => ({ error: e.message }));
+  if (!live || live.error || !Array.isArray(live.positions)) return formatPositions([], { error: live?.error ?? "unknown" });
+  return formatPositions(livePositionRows(live.positions, getTrackedPosition, config.management.solMode));
 }
 
 // ─── Exits (deterministic, no LLM) ──────────────────────────────────────────
@@ -586,6 +639,8 @@ export async function startStandalone() {
     monitor,
     activeSignals: () => Object.values(store.data.signals).filter(s => !s.done).length,
     scanStatus: () => ({ ...scanStats, enabled: config.scanner.enabled, intervalMin: config.scanner.intervalMin }),
+    candidateView,
+    positionView,
   });
 
   void notify(`🤖 Meridian started — ${config.standalone.shadow ? `SHADOW (nothing submitted)${paper ? `, PAPER ${paper.balance()} SOL` : ""}` : "LIVE"}\nScanner: ${config.scanner.enabled ? `every ${config.scanner.intervalMin}m` : "OFF"} | smart wallets: ${walletCount} (support) | exits: ${config.pnl.pollIntervalSec}s poller`);

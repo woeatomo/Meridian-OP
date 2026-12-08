@@ -17,6 +17,8 @@ Branch `op-xllm`: the app is a fully deterministic bot. Entries come from the po
 - `standalone/rebound-filter.js`: only tokens with proven dip recovery (1h candles; `reboundFilterEnabled` toggle; fail-closed without history unless `reboundFailOpen`).
 - `standalone/paper.js`: paper trading in shadow mode (`paperBalanceSol` > 0): virtual balance/positions, live-price marking, same exit rules, `paper-trades.json` ledger, `paper-report`/`paper-reset` CLI.
 - `standalone/balances.js`, `standalone/rpc.js`: standard RPC balances, cached prices, read fallback.
+- `standalone/views.js`: Telegram `/candidate` and `/position` formatting; `scanOnce` returns `evaluated` (per-candidate stage/reason/metrics) for it. The candidate preview is read-only.
+- `standalone/rpc-health.js`: read-only RPC/data-API probe (Telegram `/rpc`, `cli.js rpc-health`); shows hosts only, never URLs or keys.
 - `standalone/transactions.js`: in-process priority queue for wallet writes; exits precede queued entries.
 - `tools/executor.js`: deploy/close/claim/swap dispatch, transaction preflight checks, notifications, post-close swaps.
 - `tools/dlmm.js`: local Meteora SDK transactions and Meteora position/PnL reads. Preserve lazy SDK loading, position cache invalidation, and pool-rent checks.

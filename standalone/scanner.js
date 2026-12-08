@@ -141,36 +141,78 @@ export async function scanOnce(context = {}, {
   const { ranked, rejected } = rankCandidates(pools, context);
   const limit = Math.max(1, config.scanner.deepScreenCount);
   const passed = [];
+  // Per deep-screened candidate: key metrics and where it stopped (for /candidate).
+  const evaluated = [];
+  const note = (c, stage, reason, screened = null, extra = {}) => {
+    const row = { mint: c.mint, pool_address: c.pool.pool_address, score: c.score, support: c.support, stage, reason, metrics: candidateMetrics(c.pool, screened?.token), ...extra };
+    evaluated.push(row);
+    return row;
+  };
   for (const c of ranked.slice(0, limit)) {
     let screened;
     try {
       screened = await screen(c.mint, { poolAddress: c.pool.pool_address });
     } catch (e) {
       rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: `screen error: ${e.message}` });
+      note(c, "screen", `screen error: ${e.message}`);
       continue;
     }
     if (!screened.pass) {
       rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: screened.reason });
+      note(c, "screen", screened.reason);
       continue;
     }
     const filter = await entryCheck(c.pool.pool_address);
     if (filter.block) {
       rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: filter.reason });
+      note(c, "entry filter", filter.reason, screened);
       continue;
     }
     const candidate = { mint: c.mint, pool_address: c.pool.pool_address, support: c.support, score: c.score, screened, recovery_rate: null };
     if (!rebound?.enabled) {
-      return { candidate, considered: pools.length, ranked: ranked.length, rejected };
+      note(c, "selected", null, screened);
+      return { candidate, considered: pools.length, ranked: ranked.length, rejected, evaluated, deepScreened: limit };
     }
     const rb = await reboundCheck(c.pool.pool_address);
     if (rb.block) {
       rejected.push({ pool: c.pool.pool_address, mint: c.mint, reason: rb.reason });
+      note(c, "rebound", rb.reason, screened);
       continue;
     }
     candidate.recovery_rate = rb.recovery_rate;
     candidate.score = c.score * (1 + Math.max(0, rebound.boost) * (rb.recovery_rate ?? 0));
+    candidate.row = note(c, "passed", null, screened, { score: candidate.score, recovery_rate: rb.recovery_rate });
     passed.push(candidate);
   }
   passed.sort((a, b) => b.score - a.score);
-  return { candidate: passed[0] ?? null, considered: pools.length, ranked: ranked.length, rejected };
+  passed.forEach((p, i) => {
+    p.row.stage = i === 0 ? "selected" : "passed";
+    p.row.reason = i === 0 ? null : "lower score than the selected candidate";
+    delete p.row; // keep the returned candidate free of the bookkeeping link
+  });
+  return { candidate: passed[0] ?? null, considered: pools.length, ranked: ranked.length, rejected, evaluated, deepScreened: limit };
+}
+
+const num = v => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/**
+ * Main screening numbers for one candidate. Pool numbers come from the
+ * discovery row; token numbers from the Jupiter record when it was screened.
+ */
+export function candidateMetrics(pool, token = null) {
+  const created = Date.parse(token?.createdAt ?? "");
+  return {
+    symbol: token?.symbol ?? pool?.token_x?.symbol ?? null,
+    fee_active_tvl_ratio: num(pool?.fee_active_tvl_ratio),
+    volume: num(pool?.volume),
+    tvl: num(pool?.tvl),
+    active_tvl: num(pool?.active_tvl),
+    bin_step: num(pool?.dlmm_params?.bin_step),
+    volatility: num(pool?.volatility),
+    mcap: num(token?.mcap ?? pool?.token_x?.market_cap),
+    holders: num(token?.holderCount ?? pool?.token_x?.holders),
+    organic: num(token?.organicScore ?? pool?.token_x?.organic_score),
+    top10_pct: num(token?.audit?.topHoldersPercentage),
+    age_h: Number.isFinite(created) ? Math.round((Date.now() - created) / 3_600_000) : null,
+  };
 }

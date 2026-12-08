@@ -20,6 +20,8 @@ import { assessRebound, analyzeDips } from "../standalone/rebound-filter.js";
 import { discoveryFilters } from "../standalone/scanner.js";
 import { isOorCloseReason } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
+import { paperPositionRows, livePositionRows, formatPositions, formatCandidates, prefilterCounts } from "../standalone/views.js";
+import { rpcEndpoints, probeRpc, rpcHealthReport, formatRpcHealth } from "../standalone/rpc-health.js";
 import { PaperBook, valueAt, sideAt, markPosition, evaluateExit, summarizePaper } from "../standalone/paper.js";
 
 const options = {
@@ -468,6 +470,76 @@ console.log("\n[12] paper trading — virtual balance, model, exits, ledger");
   check("report counts trades and reasons", s.closed_trades === 1 && s.wins === 0 && s.by_reason["OOR left"]?.trades === 1 && s.equity_sol === book.balance());
   check("reset restores the starting balance", book.reset().balance === 2 && book.load().closed.length === 0);
   fs.rmSync(dir, { recursive: true, force: true });
+}
+
+console.log("\n[13] RPC health — roles, probes, lag, no URL leaks");
+{
+  const KEY = "secretkey123";
+  const cfg = { standalone: { monitorRpcUrl: `https://a.example/?api-key=${KEY}`, balanceRpcUrl: `https://a.example/?api-key=${KEY}`, fallbackRpcUrl: "https://b.example", monitorWsUrl: `wss://a.example/?api-key=${KEY}` }, pnl: { rpcUrl: "https://c.example" } };
+  const env = { RPC_URL: `https://a.example/?api-key=${KEY}` };
+  const eps = rpcEndpoints(cfg, env);
+  check("same URL merges roles; distinct URLs listed once", eps.length === 3 && eps[0].roles.join() === "default,monitor,balance");
+  const slots = { "a.example": 1000, "b.example": 900, "c.example": null };
+  const fakeFetch = async (url, opts) => {
+    const host = new URL(url).host;
+    if (host === "c.example") throw Object.assign(new Error(`connect failed ${url}`), { name: "TypeError" });
+    if (!opts?.method) return { ok: host !== "bad.example", status: 503, json: async () => ({}) };
+    const { method } = JSON.parse(opts.body);
+    return { ok: true, json: async () => ({ result: method === "getSlot" ? slots[host] : "ok" }) };
+  };
+  const p = await probeRpc("https://a.example", { fetch: fakeFetch });
+  check("probe reads slot, latency and health", p.ok && p.slot === 1000 && p.latency_ms >= 0 && p.health === "ok");
+  const rep = await rpcHealthReport({ cfg, env, fetch: fakeFetch, apis: [{ name: "Meteora", url: "https://m.example/x" }, { name: "Bad", url: "https://bad.example/x" }] });
+  const byHost = Object.fromEntries(rep.endpoints.map(e => [e.host, e]));
+  check("lagging endpoint flagged", byHost["b.example"].slot_behind === 100 && byHost["b.example"].status === "⚠️" && byHost["a.example"].status === "✅");
+  check("down endpoint reported without throwing", byHost["c.example"].ok === false && byHost["c.example"].status === "❌");
+  check("data API status", rep.apis[0].ok && rep.apis[1].error === "HTTP 503");
+  const text = formatRpcHealth(rep, { lastLagMs: 1200, transactions: 5, errors: 0 });
+  check("report never contains URLs or API keys", !text.includes(KEY) && !JSON.stringify(rep).includes(KEY) && !text.includes("https://"));
+}
+
+console.log("\n[14] /candidate and /position views");
+{
+  const SOLM = config.tokens.SOL;
+  const row = (mint, pool, ratio) => ({
+    pool_address: pool, pool_type: "dlmm", is_blacklisted: false, volatility: 2, pool_price: 1,
+    tvl: 50_000, active_tvl: 40_000, volume: 1e9, fee_active_tvl_ratio: ratio, dlmm_params: { bin_step: 100 },
+    token_x: { address: mint, symbol: mint.slice(4, 8), warnings: [] }, token_y: { address: SOLM, warnings: [], organic_score: 99 },
+  });
+  const A = "MintAAAA1111111111111111111111111111111111", B = "MintBBBB2222222222222222222222222222222222", C = "MintCCCC3333333333333333333333333333333333", D = "MintDDDD4444444444444444444444444444444444";
+  const PA = "PoolAAAA111111111111111111111111111111111111", PB = "PoolBBBB222222222222222222222222222222222222", PC = "PoolCCCC333333333333333333333333333333333333", PD = "PoolDDDD444444444444444444444444444444444444";
+  const ctx = { now: Date.now(), screening: { ...config.screening, maxTvl: null, minFeeActiveTvlRatio: 0 }, isMintBlocked: () => false, isPoolBlocked: () => false,
+    scan: { walletBoostWindowMin: 60, walletBoostPerWallet: 0.25, walletBoostMax: 1 }, standalone: { minDepositSol: 0.1, walletGroups: {} } };
+  const token = { symbol: "TOK", mcap: 2_500_000, holderCount: 4200, organicScore: 81, audit: { topHoldersPercentage: 22.5 }, createdAt: new Date(Date.now() - 100 * 3600_000).toISOString() };
+  const res = await scanOnce(ctx, {
+    discover: async () => [row(A, PA, 1.0), row(B, PB, 0.9), row(C, PC, 0.75), row(D, PD, 0.7)],
+    screen: async (mint, { poolAddress }) => mint === A ? { pass: false, reason: "Insufficient holders" } : ({ pass: true, token, pool: { pool_address: poolAddress, volatility: 2 } }),
+    entryCheck: async pool => pool === PB ? { block: true, reason: "entry filter: 1h drop -12%" } : { block: false },
+    reboundCheck: async pool => ({ block: false, recovery_rate: pool === PD ? 1 : 0.5 }),
+    rebound: { enabled: true, boost: 0.25 },
+  });
+  const st = Object.fromEntries(res.evaluated.map(e => [e.mint, e]));
+  check("evaluated records the stage each candidate stopped at", st[A].stage === "screen" && st[B].stage === "entry filter" && st[C].stage === "passed" && st[D].stage === "selected");
+  check("runner-up explains it lost on score", /lower score/.test(st[C].reason) && res.candidate.mint === D && !("row" in res.candidate));
+  check("metrics come from pool row and token record", st[D].metrics.mcap === 2_500_000 && st[D].metrics.holders === 4200 && st[D].metrics.age_h === 100 && st[D].metrics.fee_active_tvl_ratio === 0.7);
+  const pre = prefilterCounts([{ pool: "x1", reason: "TVL outside limits or unknown" }, { pool: "x2", reason: "TVL outside limits or unknown" }, { pool: PA, reason: "Insufficient holders" }], res.evaluated);
+  check("pre-filter counts exclude deep-screened pools", pre["TVL outside limits or unknown"] === 2 && !pre["Insufficient holders"]);
+  const text = formatCandidates({ at: Date.now(), considered: 4, ranked: 4, deepScreened: 10, evaluated: res.evaluated, prefilter: pre, selectedOutcome: "price moved 4.1% since screening" }, { at: Date.now(), reason: "portfolio full (2/2)" });
+  check("candidate view shows why not entered", text.includes("Insufficient holders") && text.includes("entry filter: 1h drop") && text.includes("price moved 4.1%") && text.includes("portfolio full"));
+  check("candidate view without a scan", /No completed scan/.test(formatCandidates(null)));
+
+  const now = Date.now();
+  const prow = paperPositionRows([{ pair: "TOK/SOL", pool: PA, mint: A, amount_sol: 0.8, value_sol: 0.76, fees_sol: 0.012, pnl_pct: -3.5, oor_side: "left", oor_since: now - 12 * 60_000, fee_per_tvl_24h: 9.6, opened_at: now - 90 * 60_000, last_mark_at: now - 30_000 }], now)[0];
+  check("paper row: entry, PnL SOL, OOR L minutes, yield", prow.entry_sol === 0.8 && prow.pnl_sol === -0.028 && prow.status === "🔴 OOR L 12m" && prow.fee_pct === 1.5 && prow.yield_24h === 9.6);
+  const lrows = livePositionRows([
+    { position: "Pos1", pool: PA, pair: "TOK/SOL", pnl_pct: 4, active_bin: 120, lower_bin: 50, upper_bin: 100, in_range: false, minutes_out_of_range: 7, collected_fees_usd: 1, unclaimed_fees_usd: 2.5, fee_per_tvl_24h: 12 },
+    { position: "Pos2", pool: PB, pair: "B/SOL", pnl_pct: null, active_bin: 80, lower_bin: 50, upper_bin: 100, in_range: true },
+  ], id => (id === "Pos1" ? { amount_sol: 1 } : null));
+  check("live row: PnL SOL from entry × %, OOR R, fees in USD", lrows[0].pnl_sol === 0.04 && lrows[0].status === "🟠 OOR R 7m" && lrows[0].fees === "$3.5");
+  check("live row: unknown entry/PnL shown as unknown, in range", lrows[1].entry_sol === null && lrows[1].pnl_sol === null && lrows[1].status === "🟢 In range");
+  const ptext = formatPositions([prow], { mode: "paper", summary: { equity_sol: 1.98, equity_change_pct: -1, balance_free: 1.2, closed_trades: 3, win_rate_pct: 66.67 } });
+  check("position view text", ptext.includes("-0.0280 SOL") && ptext.includes("(-3.5%)") && ptext.includes("OOR L") && ptext.includes("fee/TVL 24h 9.6%") && ptext.includes("paper"));
+  check("unreadable positions are not shown as empty", /not treated as empty/.test(formatPositions([], { error: "timeout" })));
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
