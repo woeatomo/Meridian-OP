@@ -456,6 +456,14 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
   + pnl_true_usd) / cost_basis_quote. Close/claim/partial/failed-reshape swaps sell base → the position's quote
   (`swapTargetFor`), pending swaps remember `output_mint`. Token-only reshape works without SOL compound; full reshape,
   LPAgent relay and standalone mode stay SOL-only.
+- **Paper trading** (branch `v-03`, `modules/paper.js`, `paperTrading: true` or env `PAPER_TRADING=true`): forces
+  DRY_RUN + legacy mode. Virtual wallet in `paper-wallet.json` (gitignored; `paperStartSol` 2 / `paperStartUsdc` 100).
+  `getWalletBalances`, `deployPosition` (debits wallet + 0.0575 SOL rent), `getMyPositions` (rows valued from the pool's
+  LIVE active bin with DLMM bin math, `source: "paper"`), `claimFees`, `withdrawLiquidity`, `closePosition` (records
+  performance tagged `paper: true`) are paper-aware. Fees are an estimate: pool fees/TVL (1h) × value × minutes in range ×
+  `paperFeeMultiplier`, gaps capped at 15 min. Reshape stays a DRY_RUN no-op. Startup refuses when `state.json` has open
+  real positions (`paperIsolationError`) — run paper in its own folder. Telegram messages get a `[PAPER]` prefix.
+  `cli.js paper` (status) / `cli.js paper --reset [--sol N] [--usdc N]`.
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)

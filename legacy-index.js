@@ -47,6 +47,7 @@ import { bootstrapHiveMind, ensureAgentId, getHiveMindPullMode, isHiveMindEnable
 import { appendDecision } from "./decision-log.js";
 
 import { REPO_ROOT, repoPath } from "./repo-root.js";
+import { isPaper, paperIsolationError, paperSummary } from "./modules/paper.js";
 
 const entrypointPath = process.env.pm_exec_path || process.argv[1];
 const indexPath = fileURLToPath(import.meta.url);
@@ -62,6 +63,12 @@ let _opRuntimeReady = false;
 let _legacyStarted = false;
 function initOpRuntime() {
   if (_opRuntimeReady) return;
+  if (isPaper()) {
+    const err = paperIsolationError();
+    if (err) throw new Error(err);
+    const s = paperSummary();
+    log("startup", `PAPER TRADING — virtual wallet ${s.sol.toFixed(4)} SOL + ${s.usdc.toFixed(2)} USDC, ${s.open} open / ${s.closed} closed paper positions. No transaction is ever signed.`);
+  }
   const walletCheck = checkWalletConsistency({ walletAddress: config.standalone.walletAddress, privateKey: process.env.WALLET_PRIVATE_KEY, dryRun: process.env.DRY_RUN === "true" });
   if (!walletCheck.ok) throw new Error(walletCheck.message);
   if (walletCheck.level === "warn") log("startup_warn", walletCheck.message);
@@ -79,7 +86,7 @@ if (isMain) {
   if (path.resolve(process.cwd()) !== path.resolve(REPO_ROOT)) {
     log("startup_warn", `process.cwd() differs from repo root — use "npm run pm2:start" (not "pm2 start index.js" from another directory)`);
   }
-  log("startup", `Mode: ${process.env.DRY_RUN === "true" ? "DRY RUN" : "LIVE"}`);
+  log("startup", `Mode: ${isPaper() ? "PAPER" : process.env.DRY_RUN === "true" ? "DRY RUN" : "LIVE"}`);
   log("startup", `Model: ${process.env.LLM_MODEL || "hermes-3-405b"}`);
   ensureAgentId();
   bootstrapHiveMind().catch((error) => log("hivemind_warn", `Bootstrap failed: ${error.message}`));
@@ -435,7 +442,7 @@ export async function runScreeningCycle({ silent = false } = {}) {
       return screenReport;
     }
     const minRequired = config.management.deployAmountSol + config.management.gasReserve;
-    const isDryRun = process.env.DRY_RUN === "true";
+    const isDryRun = process.env.DRY_RUN === "true" && !isPaper(); // paper: the virtual wallet must fund it
     // Meridian-OP: with allowedQuotes incl. USDC, enough USDC (+ SOL for gas) is also a funded wallet.
     if (fundedQuotes(preBalance, { dryRun: isDryRun }).size === 0) {
       const usdcNote = allowedQuotes().includes("USDC") ? ` and USDC ${Number(preBalance.usdc ?? 0).toFixed(2)} < ${config.management.deployAmountUsdc}` : "";
@@ -475,7 +482,7 @@ export async function runScreeningCycle({ silent = false } = {}) {
 
     // Fetch top candidates, then recon each sequentially with a small delay to avoid 429s
     const topCandidates = await getTopCandidates({ limit: 10 }).catch(() => null);
-    const funded = fundedQuotes(currentBalance, { dryRun: process.env.DRY_RUN === "true" });
+    const funded = fundedQuotes(currentBalance, { dryRun: process.env.DRY_RUN === "true" && !isPaper() });
     const earlyFilteredExamples = topCandidates?.filtered_examples || [];
     // Meridian-OP: only pools whose quote (SOL / USDC) the wallet can fund right now.
     const candidates = (topCandidates?.candidates || topCandidates?.pools || []).filter((p) => {
@@ -883,7 +890,7 @@ Summarize the current portfolio health, total fees earned, and performance of al
           getWalletBalances().catch(() => null),
         ]);
         if (!positions || (positions.total_positions ?? 0) >= config.risk.maxPositions) return;
-        if (!balance || fundedQuotes(balance, { dryRun: process.env.DRY_RUN === "true" }).size === 0) return;
+        if (!balance || fundedQuotes(balance, { dryRun: process.env.DRY_RUN === "true" && !isPaper() }).size === 0) return;
 
         const top = await getTopCandidates({ limit: config.opportunity.limit }).catch(() => null);
         const candidates = (top?.candidates || []).slice().sort((a, b) => degenScore(b, config.opportunity) - degenScore(a, config.opportunity));

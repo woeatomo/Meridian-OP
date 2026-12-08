@@ -82,9 +82,18 @@ function nonEmptyString(...values) {
 }
 
 export const config = {
+  // Meridian-OP: paper trading (modules/paper.js) — virtual wallet, simulated positions, never signs.
+  paper: {
+    enabled:       u.paperTrading === true || process.env.PAPER_TRADING === "true",
+    startSol:      u.paperStartSol      ?? 2,
+    startUsdc:     u.paperStartUsdc     ?? 100,
+    txFeeSol:      u.paperTxFeeSol      ?? 0.0002, // per simulated transaction
+    swapCostPct:   u.paperSwapCostPct   ?? 0.5,    // token -> quote on withdraw/close
+    feeMultiplier: u.paperFeeMultiplier ?? 1,      // scales the fee estimate (pool fees/TVL)
+  },
   // Standalone is the default. Shadow mode never submits transactions.
   standalone: {
-    enabled: u.standaloneEnabled !== false,
+    enabled: u.standaloneEnabled !== false && !(u.paperTrading === true || process.env.PAPER_TRADING === "true"), // paper trading runs the legacy loop
     shadow: u.shadowMode !== false,
     monitorRpcUrl: nonEmptyString(process.env.MONITOR_RPC_URL, u.monitorRpcUrl, process.env.RPC_URL),
     monitorWsUrl: nonEmptyString(process.env.MONITOR_WS_URL, u.monitorWsUrl),
@@ -417,6 +426,8 @@ export const config = {
 
 // Shadow applies to every existing transaction path, including CLI commands.
 if (config.standalone.enabled && config.standalone.shadow) process.env.DRY_RUN = "true";
+// Paper trading never signs: it rides on DRY_RUN, so every real transaction path stays a no-op.
+if (config.paper.enabled) { process.env.DRY_RUN = "true"; process.env.PAPER_TRADING = "true"; }
 
 /**
  * Compute the optimal deploy amount for a given wallet balance.

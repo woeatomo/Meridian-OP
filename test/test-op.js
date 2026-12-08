@@ -626,5 +626,26 @@ console.log("\n[19] USDC quote (token-USDC pools, one-sided USDC)");
   check("SOL mint is SOL quote", Q.isSolQuote(SOL) && !Q.isSolQuote(USDC));
 }
 
+console.log("\n[20] paper trading math");
+{
+  const P = await import("../modules/paper.js");
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  const w = P.distributeQuote(10, 0, 9, "bid_ask");
+  check("bid_ask distribution sums to deposit, heavier at the bottom", near(w.reduce((a, b) => a + b, 0), 10) && w[0] > w[9]);
+  check("spot distribution is flat", P.distributeQuote(10, 0, 4, "spot").every((x) => near(x, 2)));
+  const pos = { minBin: 0, weights: w };
+  check("value at deploy bin = deposit", near(P.positionValue(pos, 9, 100).value, 10));
+  check("price above range → all quote", near(P.positionValue(pos, 30, 100).value, 10) && P.positionValue(pos, 30, 100).token_value === 0);
+  const mid = P.positionValue(pos, 5, 100), low = P.positionValue(pos, -20, 100);
+  check("price falls into range → token bought, value drops", mid.token_value > 0 && mid.value < 10);
+  check("price below range → all token, lower still", low.quote === 0 && low.value < mid.value);
+  const p = { min_bin: 0, max_bin: 9, weights: w, bin_step: 100, deposit: 10, fees_unclaimed: 0, fees_claimed: 0, last_fee_at: new Date(T0).toISOString() };
+  const t = P.tickPosition(p, 5, 0.001, config, T0 + 60 * MIN);
+  check("fees accrue only for the capped gap (15 min) while in range", near(p.fees_unclaimed, t.value * 0.001 * 15));
+  const q = { ...p, fees_unclaimed: 0, last_fee_at: new Date(T0).toISOString() };
+  P.tickPosition(q, 30, 0.001, config, T0 + 10 * MIN);
+  check("no fees out of range", q.fees_unclaimed === 0);
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

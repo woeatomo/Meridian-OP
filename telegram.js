@@ -98,6 +98,8 @@ export function isEnabled() {
 
 async function postTelegram(method, body) {
   if (!TOKEN || !chatId) return null;
+  // Meridian-OP: every message from a paper-trading bot is labelled, so it is never mistaken for live.
+  if (process.env.PAPER_TRADING === "true" && method === "sendMessage" && typeof body?.text === "string") body = { ...body, text: `[PAPER] ${body.text}`.slice(0, 4096) };
   try {
     const res = await fetch(`${BASE}/${method}`, {
       method: "POST",

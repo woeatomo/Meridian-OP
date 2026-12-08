@@ -753,6 +753,26 @@ switch (subcommand) {
   }
 
   // ── guard (Meridian-OP portfolio guard) ───────────────────────
+  case "paper": {
+    // Meridian-OP: paper wallet status / reset.  cli.js paper  |  cli.js paper --reset [--sol 2] [--usdc 100]
+    const P = await import("./modules/paper.js");
+    if (argv.includes("--reset")) {
+      const num = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? Number(argv[i + 1]) : undefined; };
+      const s = P.resetPaper({ sol: num("--sol"), usdc: num("--usdc") });
+      console.log(`Paper wallet reset: ${s.sol} SOL + ${s.usdc} USDC (open paper positions cleared).`);
+      break;
+    }
+    const { priceBalances } = await import("./standalone/balances.js");
+    let solPrice = null;
+    try { solPrice = (await priceBalances({ sol: 0, tokens: [] })).sol_price; } catch {}
+    const s = P.paperSummary(solPrice);
+    const realized = Object.entries(s.realized).map(([q, v]) => `${v >= 0 ? "+" : ""}${v.toFixed(q === "SOL" ? 4 : 2)} ${q}`).join(", ") || "-";
+    console.log(`Paper trading: ${P.isPaper() ? "ON" : "OFF (set paperTrading: true)"}`);
+    console.log(`Wallet:   ${s.sol.toFixed(4)} SOL + ${s.usdc.toFixed(2)} USDC   (start ${s.start?.sol} SOL + ${s.start?.usdc} USDC, since ${s.started_at})`);
+    console.log(`Positions: ${s.open} open, ${s.closed} closed (${s.wins} profitable)`);
+    console.log(`Realized: ${realized}`);
+    break;
+  }
   case "guard": {
     const { formatGuardStatus, resetGuardNow, unblockDailyLoss } = await import("./modules/portfolio-runner.js");
     const reset = argv.includes("--reset");

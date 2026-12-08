@@ -219,6 +219,24 @@ Default tetap SOL saja. Untuk mengaktifkan:
 - Reshape token-only jalan, tapi tanpa compound SOL. Reshape penuh, relay LPAgent dan mode standalone hanya untuk SOL.
 - Coba dulu dengan `DRY_RUN=true` sebelum live.
 
+## Paper trading (wallet virtual) — branch `v-03`
+
+Untuk mencoba bot tanpa uang sungguhan. Isi `user-config.json`:
+
+```json
+"paperTrading": true,
+"paperStartSol": 2,
+"paperStartUsdc": 100
+```
+
+- Tidak ada transaksi yang ditandatangani (paper otomatis mengaktifkan DRY_RUN).
+- Screening, data pool, harga SOL dan posisi harga (active bin) memakai data asli. Nilai posisi dihitung dari active bin asli, jadi PnL, OOR, SL/TP, trailing dan portfolio guard bereaksi seperti live.
+- Fee hanya **estimasi** (fee/TVL pool 1 jam × nilai posisi × waktu dalam range × `paperFeeMultiplier`).
+- Reshape tidak disimulasikan.
+- Saldo dan posisi virtual disimpan di `paper-wallet.json`. Cek dengan `node cli.js paper`; reset dengan `node cli.js paper --reset --sol 2 --usdc 100`.
+- Pesan Telegram diberi label `[PAPER]`.
+- **Jalankan di folder terpisah** dari bot live. Paper menolak start kalau `state.json` masih punya posisi asli yang terbuka.
+
 ## Deploy di VPS (instalasi baru)
 
 Butuh Node.js 22+, git, dan PM2 (`npm i -g pm2`).

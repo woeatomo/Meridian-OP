@@ -987,7 +987,7 @@ async function runSafetyChecks(name, args) {
         const bal = await getWalletBalances({ force: true });
         if (bal.error || !Number.isFinite(Number(bal.sol))) return { pass: false, reason: "Balance read unavailable" };
         const amt = computeDeployAmountUsdc(bal.usdc);
-        const isDry = process.env.DRY_RUN === "true";
+        const isDry = process.env.DRY_RUN === "true" && process.env.PAPER_TRADING !== "true"; // paper: check the virtual wallet
         if (!isDry && !(Number(bal.usdc) >= amt)) {
           return { pass: false, reason: `Insufficient USDC: have ${Number(bal.usdc ?? 0).toFixed(2)}, need ${amt} USDC.` };
         }
@@ -1130,7 +1130,7 @@ async function runSafetyChecks(name, args) {
       }
 
       // Check SOL balance
-      if (process.env.DRY_RUN !== "true") {
+      if (process.env.DRY_RUN !== "true" || process.env.PAPER_TRADING === "true") {
         const balance = await getWalletBalances({ force: true, nativeOnly: true });
         if (balance.error || !Number.isFinite(balance.sol)) return { pass: false, reason: "Balance read unavailable" };
         const gasReserve = config.management.gasReserve;

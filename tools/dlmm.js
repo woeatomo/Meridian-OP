@@ -38,6 +38,8 @@ import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
 import { annotatePositions } from "../modules/position-annotate.js";
 import { rpcConnection } from "../modules/rpc-health.js";
 import { planReshapeRange, nextPnlFactor } from "../modules/reshape-manager.js";
+import { isPaper, paperOpen, paperPositionRows, paperClaim, paperWithdraw, isPaperPosition } from "../modules/paper.js";
+import { priceBalances } from "../standalone/balances.js";
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
 // @meteora-ag/dlmm → @coral-xyz/anchor uses CJS directory imports
@@ -677,7 +679,7 @@ export async function deployPosition({
     );
   }
 
-  if (process.env.DRY_RUN === "true") {
+  if (process.env.DRY_RUN === "true" && !isPaper()) {
     return {
       dry_run: true,
       would_deploy: {
@@ -730,10 +732,10 @@ export async function deployPosition({
     totalXLamports = new BN(Math.floor(finalAmountX * Math.pow(10, decimals)));
   }
 
-  if (!isSolPair && shouldUseLpAgentRelayForDeploy()) {
+  if (!isPaper() && !isSolPair && shouldUseLpAgentRelayForDeploy()) {
     return { success: false, error: "LPAgent relay deploy is SOL-only — disable lpAgentRelayEnabled to deploy USDC pairs." };
   }
-  if (shouldUseLpAgentRelayForDeploy()) {
+  if (!isPaper() && shouldUseLpAgentRelayForDeploy()) {
     try {
       const wallet = getWallet();
       log(
@@ -872,7 +874,7 @@ export async function deployPosition({
     }
   }
 
-  const wallet = getWallet();
+  const wallet = isPaper() ? null : getWallet();
   const newPosition = Keypair.generate();
   await on_prepared?.(newPosition.publicKey.toString());
 
@@ -882,7 +884,14 @@ export async function deployPosition({
   log("deploy", `Position: ${newPosition.publicKey.toString()}`);
 
   try {
-    const txHashes = await submitNewPositionTxs({
+    // Meridian-OP paper trading: debit the virtual wallet instead of signing.
+    const txHashes = isPaper()
+      ? [`paper:${paperOpen({
+          position: newPosition.publicKey.toString(), pool: pool_address, pool_name, base_mint: baseMint,
+          quote_mint: quote.mint, minBin: minBinId, maxBin: maxBinId, activeBin: activeBin.binId,
+          binStep: actualBinStep, strategy: activeStrategy, amount: finalAmountY,
+        })}`]
+      : await submitNewPositionTxs({
       pool,
       wallet,
       positionKeypair: newPosition,
@@ -1018,6 +1027,11 @@ async function fetchLpAgentOpenPositions(walletAddress) {
 export async function getPositionPnl({ pool_address, position_address }) {
   pool_address = normalizeMint(pool_address);
   position_address = normalizeMint(position_address);
+  if (isPaper()) {
+    const p = (await getMyPositions({ force: true, silent: true }))?.positions?.find((x) => x.position === position_address);
+    if (!p) return { error: "Paper position not found", position: position_address };
+    return { ...p, paper: true };
+  }
   const walletAddress = getWallet().publicKey.toString();
   // When pnl.source=rpc, prefer the shared on-chain engine; otherwise (default)
   // this whole lookup goes straight to the Meteora /pnl API below.
@@ -1226,12 +1240,25 @@ export async function getMyPositions({ force = false, silent = false, wallet_add
 
   let walletAddress;
   try {
-    walletAddress = walletOverride || config.standalone.walletAddress || getWallet().publicKey.toString();
+    walletAddress = walletOverride || (isPaper() ? "PAPER" : (config.standalone.walletAddress || getWallet().publicKey.toString()));
   } catch {
     return { wallet: null, total_positions: 0, positions: [], error: "Wallet not configured" };
   }
 
   const loadPositions = async () => { try {
+    // Meridian-OP paper trading: simulated positions valued from the pool's live active bin.
+    if (isPaper() && useLocalWallet) {
+      const rows = await paperPositionRows(await paperDeps());
+      for (const r of rows) {
+        if (r.in_range) markInRange(r.position); else markOutOfRange(r.position);
+        r.minutes_out_of_range = minutesOutOfRange(r.position);
+      }
+      const result = { wallet: "PAPER", total_positions: rows.length, positions: rows, source: "paper" };
+      syncOpenPositions(rows.map((r) => r.position));
+      _positionsCache = result;
+      _positionsCacheAt = Date.now();
+      return result;
+    }
     // ── Primary path: Meteora portfolio + /pnl APIs (no per-tick RPC reads) ──
     // Full precomputed position data — discovery, value, fees, PnL, bins.
     // Falls back to the on-chain RPC engine only if the APIs are unreachable.
@@ -1559,6 +1586,13 @@ export async function searchPools({ query, limit = 10 }) {
 // ─── Claim Fees ────────────────────────────────────────────────
 export async function claimFees({ position_address }) {
   position_address = normalizeMint(position_address);
+  if (isPaper()) {
+    const res = paperClaim(position_address);
+    if (!res) return { success: false, error: "Paper position not found" };
+    recordClaim(position_address, res.quote === "SOL" ? res.claimed * ((await paperDeps()).solPrice || 0) : res.claimed);
+    _positionsCacheAt = 0;
+    return { success: true, paper: true, position: position_address, claimed: res.claimed, quote: res.quote, txs: ["paper:claim"] };
+  }
   if (process.env.DRY_RUN === "true") {
     return { dry_run: true, would_claim: position_address, message: "DRY RUN — no transaction sent" };
   }
@@ -1600,6 +1634,78 @@ export async function claimFees({ position_address }) {
     log("claim_error", error.message);
     return { success: false, error: error.message };
   }
+}
+
+// ─── Paper trading helpers (modules/paper.js) ───────────────────
+const _paperFeeRate = new Map(); // pool -> { rate, at }
+async function paperDeps() {
+  let solPrice = null;
+  try { solPrice = (await priceBalances({ sol: 0, tokens: [] })).sol_price; } catch { /* unpriced tick */ }
+  return {
+    solPrice,
+    tracked: getTrackedPosition,
+    getActiveBinId: async (poolAddress) => (await (await getPool(poolAddress)).getActiveBin()).binId,
+    // Fee estimate: pool fees / TVL over the last hour, per minute. Cached 5 min per pool.
+    getFeeRatePerMin: async (poolAddress) => {
+      const hit = _paperFeeRate.get(poolAddress);
+      if (hit && Date.now() - hit.at < 5 * 60_000) return hit.rate;
+      const res = await fetch(`https://pool-discovery-api.datapi.meteora.ag/pools?page_size=1&filter_by=${encodeURIComponent(`pool_address=${poolAddress}`)}&timeframe=1h`);
+      const d = res.ok ? (await res.json())?.data?.[0] : null;
+      const fees = Number(d?.fees), tvl = Number(d?.tvl ?? d?.active_tvl);
+      const rate = Number.isFinite(fees) && tvl > 0 ? fees / tvl / 60 : (hit?.rate ?? null);
+      _paperFeeRate.set(poolAddress, { rate, at: Date.now() });
+      return rate;
+    },
+  };
+}
+
+async function closePaperPosition(position_address, reason) {
+  const live = (await getMyPositions({ force: true, silent: true }))?.positions?.find((p) => p.position === position_address);
+  if (!live || !isPaperPosition(position_address)) return { success: false, error: "Paper position not found" };
+  _preCloseLive.set(position_address, live);
+  const tracked = getTrackedPosition(position_address);
+  const deps = await paperDeps();
+  const res = paperWithdraw(position_address, 10000);
+  const c = res.closed;
+  const usd = (x) => (c.quote === "SOL" ? (deps.solPrice != null ? x * deps.solPrice : 0) : x);
+  _positionsCacheAt = 0;
+  recordClose(position_address, reason || "agent decision");
+  if (tracked) {
+    const minutesHeld = Math.floor((Date.now() - new Date(tracked.deployed_at).getTime()) / 60000);
+    const minutesOOR = tracked.out_of_range_since ? Math.floor((Date.now() - new Date(tracked.out_of_range_since).getTime()) / 60000) : 0;
+    await recordPerformance(withLineagePerformance(tracked, {
+      position: position_address,
+      pool: c.pool,
+      pool_name: tracked.pool_name || c.pool_name || c.pool.slice(0, 8),
+      base_mint: live.base_mint,
+      strategy: tracked.strategy,
+      bin_range: tracked.bin_range,
+      bin_step: tracked.bin_step || null,
+      volatility: tracked.volatility ?? null,
+      fee_tvl_ratio: tracked.fee_tvl_ratio || null,
+      organic_score: tracked.organic_score || null,
+      amount_sol: tracked.amount_sol,
+      fees_earned_usd: usd(c.fees),
+      final_value_usd: usd(c.final_value),
+      initial_value_usd: usd(c.deposit),
+      minutes_in_range: minutesHeld - minutesOOR,
+      minutes_held: minutesHeld,
+      close_reason: reason || "agent decision",
+      signal_snapshot: tracked.signal_snapshot ?? null,
+      paper: true,
+    })).catch((e) => log("close_warn", `paper performance record failed: ${e.message}`));
+  }
+  appendDecision({
+    type: "close", actor: "MANAGER", pool: c.pool, pool_name: tracked?.pool_name || c.pool_name,
+    position: position_address, summary: `[PAPER] Closed at ${c.pnl_pct.toFixed(2)}%`, reason: reason || "agent decision",
+    risks: [], metrics: { pnl_quote: c.pnl, quote: c.quote, pnl_pct: c.pnl_pct, fees_quote: c.fees },
+  });
+  log("close", `[PAPER] closed ${position_address.slice(0, 8)}: ${c.pnl >= 0 ? "+" : ""}${c.pnl.toFixed(4)} ${c.quote} (${c.pnl_pct.toFixed(2)}%)`);
+  return {
+    success: true, paper: true, position: position_address, pool: c.pool, pool_name: tracked?.pool_name || c.pool_name,
+    pnl_usd: Math.round(usd(c.pnl) * 100) / 100, pnl_pct: Math.round(c.pnl_pct * 100) / 100,
+    pnl_quote: c.pnl, quote: c.quote, quote_received: res.quote_received, txs: ["paper:close"],
+  };
 }
 
 // ─── Close Position ────────────────────────────────────────────
@@ -1646,6 +1752,7 @@ function withLineagePerformance(tracked, perf) {
 
 export async function closePosition({ position_address, reason }) {
   position_address = normalizeMint(position_address);
+  if (isPaper()) return closePaperPosition(position_address, reason);
   if (process.env.DRY_RUN === "true") {
     return { dry_run: true, would_close: position_address, message: "DRY RUN — no transaction sent" };
   }
@@ -2702,6 +2809,13 @@ export async function withdrawLiquidity({ position_address, pool_address, bps = 
   position_address = normalizeMint(position_address);
   const bpsNum = Math.round(Number(bps));
   if (!Number.isFinite(bpsNum) || bpsNum < 1 || bpsNum > 10000) return { success: false, error: "bps must be 1-10000" };
+  if (isPaper()) {
+    const res = paperWithdraw(position_address, bpsNum);
+    if (!res) return { success: false, error: "Paper position not found" };
+    _positionsCacheAt = 0;
+    if (res.closed) recordClose(position_address, "withdraw 100%");
+    return { success: true, paper: true, position: position_address, bps: bpsNum, quote_received: res.quote_received, quote: res.quote, txs: ["paper:withdraw"] };
+  }
   if (process.env.DRY_RUN === "true") return { dry_run: true, would_withdraw: { position_address, pool_address, bps: bpsNum }, message: "DRY RUN — no transaction sent" };
   try {
     const wallet = getWallet();

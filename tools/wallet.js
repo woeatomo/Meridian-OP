@@ -11,6 +11,7 @@ import { log } from "../logger.js";
 import { config } from "../config.js";
 import { swapGuard } from "../modules/swap-guard.js";
 import { rpcConnection } from "../modules/rpc-health.js";
+import { isPaper, paperBalances } from "../modules/paper.js";
 
 let _connection = null;
 let _wallet = null;
@@ -57,6 +58,12 @@ function getJupiterReferralParams() {
 
 /** Standard RPC balances; native SOL and wrapped SOL remain separate. */
 export async function getWalletBalances(options = {}) {
+  // Meridian-OP paper trading: the virtual wallet (paper-wallet.json), priced with the live SOL price.
+  if (isPaper()) {
+    let solPrice = null;
+    try { solPrice = (await priceBalances({ sol: 0, tokens: [] })).sol_price; } catch { /* unpriced */ }
+    return paperBalances(solPrice);
+  }
   try {
     const walletAddress = config.standalone.walletAddress || getWallet().publicKey.toString();
     const raw = await rpcBalances(walletAddress, options);
