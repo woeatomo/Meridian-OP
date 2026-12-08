@@ -5,7 +5,9 @@ export { REPO_ROOT, repoPath };
 
 const USER_CONFIG_PATH = repoPath("user-config.json");
 
-const u = fs.existsSync(USER_CONFIG_PATH)
+// Tests run on built-in defaults so a tuned user-config.json cannot change
+// their fixtures (set by test/defaults-env.js).
+const u = process.env.MERIDIAN_TEST_DEFAULTS !== "1" && fs.existsSync(USER_CONFIG_PATH)
   ? JSON.parse(fs.readFileSync(USER_CONFIG_PATH, "utf8"))
   : {};
 export const MIN_SAFE_BINS_BELOW = 35;
