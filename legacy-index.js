@@ -48,6 +48,7 @@ import { appendDecision } from "./decision-log.js";
 
 import { REPO_ROOT, repoPath } from "./repo-root.js";
 import { isPaper, paperIsolationError, paperSummary } from "./modules/paper.js";
+import { pickCandidateNoLlm } from "./modules/no-llm-screener.js";
 
 const entrypointPath = process.env.pm_exec_path || process.argv[1];
 const indexPath = fileURLToPath(import.meta.url);
@@ -87,7 +88,7 @@ if (isMain) {
     log("startup_warn", `process.cwd() differs from repo root — use "npm run pm2:start" (not "pm2 start index.js" from another directory)`);
   }
   log("startup", `Mode: ${isPaper() ? "PAPER" : process.env.DRY_RUN === "true" ? "DRY RUN" : "LIVE"}`);
-  log("startup", `Model: ${process.env.LLM_MODEL || "hermes-3-405b"}`);
+  log("startup", config.llm.enabled === false ? "LLM: OFF — rules only (llmEnabled: false)" : `Model: ${process.env.LLM_MODEL || "hermes-3-405b"}`);
   ensureAgentId();
   bootstrapHiveMind().catch((error) => log("hivemind_warn", `Bootstrap failed: ${error.message}`));
   startHiveMindBackgroundSync();
@@ -226,7 +227,13 @@ async function executeManagementActions(actionPositions, actionMap, { liveMessag
   }
 
   // INSTRUCTION positions need the LLM to evaluate the free-text condition.
-  if (instructionPositions.length > 0) {
+  if (instructionPositions.length > 0 && config.llm.enabled === false) {
+    // Meridian-OP: rules-only mode can't read free text — hold; every hard rule (SL/TP/OOR/...) still applies.
+    for (const p of instructionPositions) {
+      log("cron", `Management: ${p.pair} has instruction "${p.instruction}" — not evaluated (LLM off), holding`);
+      lines.push(`${p.pair}: instruction not evaluated (LLM off) — holding; hard rules still apply`);
+    }
+  } else if (instructionPositions.length > 0) {
     log("cron", `Management: ${instructionPositions.length} instruction position(s) — invoking LLM [model: ${config.llm.managementModel}]`);
     const actionBlocks = instructionPositions.map((p) => [
       `POSITION: ${p.pair} (${p.position})`,
@@ -639,6 +646,13 @@ export async function runScreeningCycle({ silent = false } = {}) {
 
     let deployAttempted = false;
     let deploySucceeded = false;
+
+    // Meridian-OP: llmEnabled: false — rule-based pick + deterministic deploy, no LLM.
+    if (config.llm.enabled === false) {
+      screenReport = await deployRulesOnly(passing, { deployAmount, usdcDeployAmount, liveMessage });
+      return screenReport;
+    }
+
     const { content } = await agentLoop(`
 SCREENING CYCLE
 ${strategyBlock}
@@ -748,6 +762,67 @@ IMPORTANT:
   return screenReport;
 }
 
+/**
+ * Meridian-OP: screening without an LLM. Each candidate must pass the lone-candidate gate
+ * (getLoneCandidateSkipReason); the best by degen score (+ smart-wallet bonus) is deployed with
+ * the same args /deploy uses. Returns the Telegram report.
+ */
+async function deployRulesOnly(passing, { deployAmount, usdcDeployAmount, liveMessage = null }) {
+  const { pick, score, ranked, rejected } = pickCandidateNoLlm(passing, {
+    skipReason: (c) => getLoneCandidateSkipReason(c),
+    score: (pool) => degenScore(pool, config.opportunity),
+    smartBonus: config.opportunity?.smartWalletScoreBonus ?? 0,
+  });
+  const rejectedLines = rejected.slice(0, 5).map((r) => `- ${r.name}: ${r.reason}`);
+  if (!pick) {
+    appendDecision({
+      type: "no_deploy", actor: "SCREENER", summary: "Rules-only: no candidate passed",
+      reason: rejected[0]?.reason || "no candidates", rejected: rejected.slice(0, 5).map((r) => `${r.name}: ${r.reason}`),
+    });
+    return ["⛔ NO DEPLOY (rules only — LLM off)", "", "No candidate passed the deploy gate.", "", "REJECTED", ...rejectedLines].join("\n");
+  }
+  const pool = pick.pool;
+  const quote = quoteByMint(pool.quote?.mint) ?? QUOTES.SOL;
+  const amount = quote.symbol === "SOL" ? deployAmount : usdcDeployAmount; // USDC size is re-set by the executor anyway
+  log("cron", `Rules-only pick: ${pool.name} (score ${Number(score).toFixed(1)}${ranked[0]?.smart ? ", smart wallet" : ""}) — deploying ${amount} ${quote.symbol}`);
+  await liveMessage?.toolStart("deploy_position");
+  const res = await executeTool("deploy_position", {
+    pool_address: pool.pool,
+    amount_y: amount,
+    strategy: config.strategy.strategy,
+    bins_below: computeBinsBelow(pool.volatility),
+    bins_above: 0,
+    pool_name: pool.name,
+    base_mint: pool.base?.mint || pool.base_mint || null,
+    bin_step: pool.bin_step,
+    base_fee: pool.base_fee,
+    volatility: pool.volatility,
+    fee_tvl_ratio: pool.fee_active_tvl_ratio ?? pool.fee_tvl_ratio,
+    organic_score: pool.organic_score,
+    initial_value_usd: pool.tvl ?? pool.active_tvl ?? null,
+  }).catch((e) => ({ success: false, error: e.message }));
+  const ok = res?.success !== false && !res?.error && !res?.blocked;
+  await liveMessage?.toolFinish("deploy_position", res, ok);
+  if (!ok) {
+    const why = res?.error || res?.reason || "unknown";
+    appendDecision({ type: "no_deploy", actor: "SCREENER", summary: "Rules-only deploy did not succeed", reason: String(why).slice(0, 500), pool: pool.pool, pool_name: pool.name });
+    return [`⛔ NO DEPLOY (rules only — LLM off)`, "", `Picked ${pool.name} but the deploy failed: ${why}`].join("\n");
+  }
+  const cov = res.range_coverage || {};
+  const pct = (x) => (Number.isFinite(Number(x)) ? `${Number(x).toFixed(1)}%` : "?");
+  const others = ranked.slice(1, 4).map((r) => `- ${r.name} (score ${r.score.toFixed(1)})`);
+  return [
+    "🚀 DEPLOYED (rules only — LLM off)", "",
+    pool.name, pool.pool, "",
+    `${quote.symbol === "SOL" ? "◎" : ""}${res.amount_y ?? amount} ${quote.symbol} | ${config.strategy.strategy}${res.bin_range?.active != null ? ` | bin ${res.bin_range.active}` : ""}`,
+    `Range cover: ${pct(cov.downside_pct)} downside | ${pct(cov.width_pct)} total`, "",
+    "WHY THIS WON",
+    `Highest degen score (${Number(score).toFixed(1)})${ranked[0]?.smart ? " incl. smart-wallet bonus" : ""} among ${ranked.length} candidate(s) that passed the deploy gate.`,
+    ...(others.length ? ["", "RUNNERS-UP", ...others] : []),
+    ...(rejectedLines.length ? ["", "REJECTED", ...rejectedLines] : []),
+  ].join("\n");
+}
+
 export function startCronJobs() {
   stopCronJobs(); // stop any running tasks before (re)starting
 
@@ -761,6 +836,7 @@ export function startCronJobs() {
 
   const healthTask = cron.schedule(`0 * * * *`, async () => {
     if (_managementBusy) return;
+    if (config.llm.enabled === false) return; // LLM-only summary — nothing to do in rules-only mode
     _managementBusy = true;
     log("cron", "Starting health check");
     try {

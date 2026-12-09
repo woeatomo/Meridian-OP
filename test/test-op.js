@@ -647,5 +647,21 @@ console.log("\n[20] paper trading math");
   check("no fees out of range", q.fees_unclaimed === 0);
 }
 
+console.log("\n[21] rules-only screening (llmEnabled: false)");
+{
+  const { pickCandidateNoLlm } = await import("../modules/no-llm-screener.js");
+  const mk = (name, degen, opts = {}) => ({ pool: { name, pool: name, degen }, sw: { in_pool: opts.smart ? [{ name: "kol" }] : [] }, n: opts.narr ? { narrative: "x" } : null, ti: {} });
+  const deps = { skipReason: (c) => (c.pool.degen < 50 && !c.n ? "weak" : null), score: (p) => p.degen, smartBonus: 10 };
+  const r = pickCandidateNoLlm([mk("A", 60), mk("B", 70), mk("C", 30)], deps);
+  check("picks the highest score among candidates that pass the gate", r.pick.pool.name === "B" && r.rejected.length === 1 && r.rejected[0].name === "C");
+  const r2 = pickCandidateNoLlm([mk("A", 60), mk("B", 55, { smart: true })], deps);
+  check("smart-wallet bonus can lift a pool to the top", r2.pick.pool.name === "B" && r2.score === 65);
+  const r3 = pickCandidateNoLlm([mk("A", 20), mk("B", 10)], deps);
+  check("nothing passes → no pick, all rejected with reasons", r3.pick === null && r3.rejected.length === 2);
+  check("weak score but a narrative still passes the gate", pickCandidateNoLlm([mk("N", 20, { narr: true })], deps).pick?.pool.name === "N");
+  check("empty list → no pick", pickCandidateNoLlm([], deps).pick === null);
+  check("llmEnabled defaults to on", config.llm.enabled === true);
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

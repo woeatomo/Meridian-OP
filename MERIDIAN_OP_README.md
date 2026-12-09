@@ -237,6 +237,21 @@ Untuk mencoba bot tanpa uang sungguhan. Isi `user-config.json`:
 - Pesan Telegram diberi label `[PAPER]`.
 - **Jalankan di folder terpisah** dari bot live. Paper menolak start kalau `state.json` masih punya posisi asli yang terbuka.
 
+## Switch LLM (pakai / tanpa LLM) — branch `v-03`
+
+`"llmEnabled": false` di `user-config.json`, atau langsung dari Telegram tanpa restart:
+
+```
+/setcfg llmEnabled false
+/setcfg llmEnabled true
+```
+
+Saat LLM mati:
+- **Screening**: bot memilih pool dengan aturan. Setiap kandidat harus lolos syarat yang sama dengan "kandidat tunggal" (token fees, top10, bot holders, PVP dan tanpa narasi harus punya degen score kuat). Dari yang lolos, dipilih degen score tertinggi (+ bonus smart wallet). Deploy memakai argumen yang sama dengan `/deploy`.
+- **Manajemen**: tetap seperti biasa (SL, TP, trailing, OOR, low yield, claim, partial TP, reshape semuanya aturan JS). Posisi dengan catatan instruksi (`/set`) tidak dievaluasi, hanya ditahan.
+- **Chat Telegram bebas** dibalas pesan "LLM is OFF" — pakai perintah `/status`, `/positions`, `/candidates`, `/screen`, `/deploy N`, `/close N`.
+- Health check per jam dilewati. Tidak ada biaya OpenRouter.
+
 ## Deploy di VPS (instalasi baru)
 
 Butuh Node.js 22+, git, dan PM2 (`npm i -g pm2`).

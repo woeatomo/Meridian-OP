@@ -87,6 +87,7 @@ import { getWalletBalances } from "./tools/wallet.js";
 import { getMyPositions } from "./tools/dlmm.js";
 import { log } from "./logger.js";
 import { config } from "./config.js";
+import { LLM_OFF_MESSAGE } from "./modules/no-llm-screener.js";
 import { getStateSummary } from "./state.js";
 import { getLessonsForPrompt, getPerformanceSummary } from "./lessons.js";
 import { getDecisionSummary } from "./decision-log.js";
@@ -185,6 +186,12 @@ function isThinkingModeToolChoiceError(error) {
  */
 export async function agentLoop(goal, maxSteps = config.llm.maxSteps, sessionHistory = [], agentType = "GENERAL", model = null, maxOutputTokens = null, options = {}) {
   const { interactive = false, onToolStart = null, onToolFinish = null } = options;
+  // Meridian-OP: llmEnabled: false — never call the model (no tokens, no cost). Callers that have a
+  // rule-based path (screening, management) take it before reaching here.
+  if (config.llm.enabled === false) {
+    log("agent", `LLM is off — skipped ${agentType} call`);
+    return { content: LLM_OFF_MESSAGE, userMessage: goal, llm_off: true };
+  }
   // Build dynamic system prompt with current portfolio state
   const [portfolio, positions] = await Promise.all([getWalletBalances(), getMyPositions()]);
   const stateSummary = getStateSummary();

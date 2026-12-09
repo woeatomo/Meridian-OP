@@ -300,6 +300,8 @@ export const config = {
 
   // ─── LLM Settings ──────────────────────
   llm: {
+    // Meridian-OP: false = rules only, no LLM call anywhere (screening picks by rule, chat replies with a notice).
+    enabled: process.env.LLM_ENABLED === "false" ? false : (u.llmEnabled ?? true) !== false,
     temperature: u.temperature ?? 0.15,
     maxTokens:   u.maxTokens   ?? 8192,
     maxSteps:    u.maxSteps    ?? 20,

@@ -464,6 +464,12 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
   `paperFeeMultiplier`, gaps capped at 15 min. Reshape stays a DRY_RUN no-op. Startup refuses when `state.json` has open
   real positions (`paperIsolationError`) — run paper in its own folder. Telegram messages get a `[PAPER]` prefix.
   HiveMind lesson/performance pushes are skipped. `cli.js paper` (status) / `cli.js paper --reset [--sol N] [--usdc N]`.
+- **LLM switch** (branch `v-03`, `llmEnabled`, `config.llm.enabled`, env `LLM_ENABLED=false`; live-toggle via
+  `/setcfg llmEnabled false|true`, persisted). Off: `agentLoop` returns `LLM_OFF_MESSAGE` without calling the model
+  (catches chat/REPL/any stray call); screening takes `deployRulesOnly` (legacy-index) → `modules/no-llm-screener.js#pickCandidateNoLlm`:
+  every candidate must pass `getLoneCandidateSkipReason`, ranked by `degenScore` + `opportunity.smartWalletScoreBonus`,
+  deployed with the `/deploy` args. Management is already deterministic; INSTRUCTION positions are held (not evaluated)
+  while hard rules still apply. Hourly health check is skipped.
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)
