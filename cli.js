@@ -4,6 +4,7 @@
  * Direct tool invocation with JSON output. Agent-native.
  */
 
+import "./modules/net-defaults.js"; // must stay first: IPv4-first + longer connect attempts
 import { loadEnv } from "./envcrypt.js";
 import { parseArgs } from "util";
 import os from "os";

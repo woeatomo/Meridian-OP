@@ -1,3 +1,4 @@
+import "./modules/net-defaults.js"; // must stay first: IPv4-first + longer connect attempts
 import "./envcrypt.js";
 import { config } from "./config.js";
 import { pathToFileURL } from "node:url";
