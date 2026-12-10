@@ -96,6 +96,13 @@ export function isEnabled() {
   return !!TOKEN;
 }
 
+/** Meridian-OP: Node's "fetch failed" hides the reason — surface the network cause (code only, never the URL/token). */
+function netErr(e) {
+  const c = e?.cause;
+  const code = c?.code || c?.errno || c?.name;
+  return code ? `${e.message} (${code}${c?.syscall ? ` ${c.syscall}` : ""})` : e?.message;
+}
+
 async function postTelegram(method, body) {
   if (!TOKEN || !chatId) return null;
   // Meridian-OP: every message from a paper-trading bot is labelled, so it is never mistaken for live.
@@ -117,7 +124,7 @@ async function postTelegram(method, body) {
     }
     return await res.json();
   } catch (e) {
-    log("telegram_error", `${method} failed: ${e.message}`);
+    log("telegram_error", `${method} failed: ${netErr(e)}`);
     return null;
   }
 }
@@ -141,7 +148,7 @@ async function postTelegramRaw(method, body) {
     }
     return await res.json();
   } catch (e) {
-    log("telegram_error", `${method} failed: ${e.message}`);
+    log("telegram_error", `${method} failed: ${netErr(e)}`);
     return null;
   }
 }
@@ -403,7 +410,7 @@ async function poll(onMessage) {
       }
     } catch (e) {
       if (!e.message?.includes("aborted")) {
-        log("telegram_error", `Poll error: ${e.message}`);
+        log("telegram_error", `Poll error: ${netErr(e)}`);
       }
       await sleep(5000);
     }
@@ -445,7 +452,7 @@ async function registerCommands() {
     });
     log("telegram", "Bot commands registered");
   } catch (e) {
-    log("telegram_warn", `Failed to register bot commands: ${e.message}`);
+    log("telegram_warn", `Failed to register bot commands: ${netErr(e)}`);
   }
 }
 
