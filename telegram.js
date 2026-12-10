@@ -99,7 +99,7 @@ export function isEnabled() {
 /** Meridian-OP: Node's "fetch failed" hides the reason — surface the network cause (code only, never the URL/token). */
 function netErr(e) {
   const c = e?.cause;
-  const code = c?.code || c?.errno || c?.name;
+  const code = c?.code || c?.errors?.map((x) => x.code).filter(Boolean).join("/") || c?.errno || c?.name;
   return code ? `${e.message} (${code}${c?.syscall ? ` ${c.syscall}` : ""})` : e?.message;
 }
 
