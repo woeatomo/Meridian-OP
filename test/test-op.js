@@ -645,6 +645,9 @@ console.log("\n[20] paper trading math");
   const q = { ...p, fees_unclaimed: 0, last_fee_at: new Date(T0).toISOString() };
   P.tickPosition(q, 30, 0.001, config, T0 + 10 * MIN);
   check("no fees out of range", q.fees_unclaimed === 0);
+  check("fee rate reads API field `fee` / tvl", near(P.feeRatePerMinFromPool({ fee: 60, tvl: 10000, active_tvl: 2000 }, 60), 60 / 10000 / 60));
+  check("fee rate falls back to fee_active_tvl_ratio (%)", near(P.feeRatePerMinFromPool({ fee_active_tvl_ratio: 0.6 }, 60), 0.006 / 60));
+  check("fee rate null when no fields", P.feeRatePerMinFromPool({ tvl: 100 }) === null && P.feeRatePerMinFromPool(null) === null);
 }
 
 console.log("\n[21] rules-only screening (llmEnabled: false)");

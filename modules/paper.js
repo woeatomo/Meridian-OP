@@ -58,6 +58,21 @@ export function resetPaper({ sol, usdc } = {}, cfg = config) {
 // ─── DLMM math (pure) ─────────────────────────────────────────
 
 /** Quote amount per bin for a one-sided quote deposit over [minBin..maxBin] (maxBin = active at deploy). */
+/**
+ * Per-minute fee rate (fraction of liquidity) from a pool-discovery row over `tfMinutes`.
+ * The API field is `fee` (USD over the timeframe); `fee_active_tvl_ratio` is a percent fallback.
+ * Uses total TVL first (conservative), active_tvl only when TVL is missing. null if unknown.
+ */
+export function feeRatePerMinFromPool(d, tfMinutes = 60) {
+  if (!d) return null;
+  const fee = Number(d.fee ?? d.fees ?? d.fee_usd ?? d.fees_usd);
+  const tvl = Number(d.tvl) > 0 ? Number(d.tvl) : Number(d.active_tvl);
+  if (Number.isFinite(fee) && fee >= 0 && tvl > 0) return fee / tvl / tfMinutes;
+  const ratioPct = Number(d.fee_active_tvl_ratio);
+  if (Number.isFinite(ratioPct) && ratioPct >= 0) return ratioPct / 100 / tfMinutes;
+  return null;
+}
+
 export function distributeQuote(amount, minBin, maxBin, strategy = "bid_ask") {
   const n = maxBin - minBin + 1;
   const w = [];

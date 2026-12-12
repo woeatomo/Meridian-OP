@@ -38,7 +38,7 @@ import { computePositions, fetchDlmmPnlForPool } from "./pnl.js";
 import { annotatePositions } from "../modules/position-annotate.js";
 import { rpcConnection } from "../modules/rpc-health.js";
 import { planReshapeRange, nextPnlFactor } from "../modules/reshape-manager.js";
-import { isPaper, paperOpen, paperPositionRows, paperClaim, paperWithdraw, isPaperPosition } from "../modules/paper.js";
+import { isPaper, paperOpen, paperPositionRows, paperClaim, paperWithdraw, isPaperPosition, feeRatePerMinFromPool } from "../modules/paper.js";
 import { priceBalances } from "../standalone/balances.js";
 
 // ─── Lazy SDK loader ───────────────────────────────────────────
@@ -1649,11 +1649,20 @@ async function paperDeps() {
     getFeeRatePerMin: async (poolAddress) => {
       const hit = _paperFeeRate.get(poolAddress);
       if (hit && Date.now() - hit.at < 5 * 60_000) return hit.rate;
-      const res = await fetch(`https://pool-discovery-api.datapi.meteora.ag/pools?page_size=1&filter_by=${encodeURIComponent(`pool_address=${poolAddress}`)}&timeframe=1h`);
-      const d = res.ok ? (await res.json())?.data?.[0] : null;
-      const fees = Number(d?.fees), tvl = Number(d?.tvl ?? d?.active_tvl);
-      const rate = Number.isFinite(fees) && tvl > 0 ? fees / tvl / 60 : (hit?.rate ?? null);
-      _paperFeeRate.set(poolAddress, { rate, at: Date.now() });
+      let d = null;
+      try {
+        const res = await fetch(`https://pool-discovery-api.datapi.meteora.ag/pools?page_size=1&filter_by=${encodeURIComponent(`pool_address=${poolAddress}`)}&timeframe=1h`,
+          { signal: AbortSignal.timeout(15_000) });
+        d = res.ok ? (await res.json())?.data?.[0] ?? null : null;
+        if (!res.ok) log("paper", `Fee rate fetch HTTP ${res.status} for ${poolAddress.slice(0, 8)}`);
+      } catch (e) {
+        log("paper", `Fee rate fetch failed for ${poolAddress.slice(0, 8)}: ${e?.cause?.code || e?.name || e?.message}`);
+      }
+      const fresh = feeRatePerMinFromPool(d, 60);
+      if (fresh == null && d) log("paper", `No fee/TVL fields for ${poolAddress.slice(0, 8)} — fees not accrued this tick`);
+      const rate = fresh ?? hit?.rate ?? null;
+      // Cache a miss only briefly (1 min) so a transient failure doesn't freeze fees for 5 min.
+      _paperFeeRate.set(poolAddress, { rate, at: fresh == null ? Date.now() - 4 * 60_000 : Date.now() });
       return rate;
     },
   };
