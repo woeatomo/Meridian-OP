@@ -252,6 +252,12 @@ function normalizeConfigValue(key, value) {
     "pnlRpcUrl",
     "gmgnFeeSource",
     "gmgnApiKey",
+    "pnlCalendarTheme",
+    "pnlCalendarUnit",
+    "pnlCalendarTz",
+    "pnlCalendarBg",
+    "pnlCalendarBgImage",
+    "pnlCalendarTitle",
   ]);
   if (value === null) return null;
   if (booleanKeys.has(key)) return coerceBoolean(value, key);
@@ -545,6 +551,13 @@ const toolMap = {
       healthCheckIntervalMin: ["schedule", "healthCheckIntervalMin"],
       // models
       llmEnabled: ["llm", "enabled"],
+      // PnL calendar
+      pnlCalendarTheme: ["pnlCalendar", "theme"],
+      pnlCalendarUnit: ["pnlCalendar", "unit"],
+      pnlCalendarTz: ["pnlCalendar", "timezone"],
+      pnlCalendarBg: ["pnlCalendar", "bgColors"],
+      pnlCalendarBgImage: ["pnlCalendar", "bgImage"],
+      pnlCalendarTitle: ["pnlCalendar", "title"],
       managementModel: ["llm", "managementModel"],
       screeningModel: ["llm", "screeningModel"],
       generalModel: ["llm", "generalModel"],
@@ -697,7 +710,7 @@ const toolMap = {
 
     // Skip repeated volatility-driven interval changes; they are operational tuning, not reusable lessons.
     const lessonsKeys = Object.keys(applied).filter(
-      k => !k.startsWith("_") && k !== "managementIntervalMin" && k !== "screeningIntervalMin"
+      k => !k.startsWith("_") && !k.startsWith("pnlCalendar") && k !== "managementIntervalMin" && k !== "screeningIntervalMin"
     );
     if (lessonsKeys.length > 0) {
       const summary = lessonsKeys.map(k => `${k}=${applied[k]}`).join(", ");

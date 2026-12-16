@@ -91,6 +91,15 @@ export const config = {
     swapCostPct:   u.paperSwapCostPct   ?? 0.5,    // token -> quote on withdraw/close
     feeMultiplier: u.paperFeeMultiplier ?? 1,      // scales the fee estimate (pool fees/TVL)
   },
+  // Telegram /pnl calendar image (modules/pnl-calendar.js).
+  pnlCalendar: {
+    theme:    u.pnlCalendarTheme   ?? "midnight", // midnight | ocean | sunset | aurora | gold | carbon | light
+    unit:     u.pnlCalendarUnit    ?? "USD",      // USD | SOL
+    timezone: u.pnlCalendarTz      ?? "Asia/Jakarta",
+    bgColors: u.pnlCalendarBg      ?? "",         // custom gradient, e.g. "#0f2027,#2c5364"
+    bgImage:  u.pnlCalendarBgImage ?? "",         // png/jpg path (relative to repo), set by /pnlbg
+    title:    u.pnlCalendarTitle   ?? "Meridian",
+  },
   // Standalone is the default. Shadow mode never submits transactions.
   standalone: {
     enabled: u.standaloneEnabled !== false && !(u.paperTrading === true || process.env.PAPER_TRADING === "true"), // paper trading runs the legacy loop

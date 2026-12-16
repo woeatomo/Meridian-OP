@@ -252,6 +252,31 @@ Saat LLM mati:
 - **Chat Telegram bebas** dibalas pesan "LLM is OFF" — pakai perintah `/status`, `/positions`, `/candidates`, `/screen`, `/deploy N`, `/close N`.
 - Health check per jam dilewati. Tidak ada biaya OpenRouter.
 
+## Kalender PnL di Telegram — branch `v-03`
+
+Gambar kalender PnL harian (realized, dihitung per hari posisi ditutup, zona `Asia/Jakarta`). Mode paper hanya menghitung trade paper; mode live mengabaikannya.
+
+```
+/pnl                 kalender bulan ini (default)
+/pnl 2026-11         bulan tertentu  (juga: /pnl 11, /pnl nov, /pnl november 2025)
+/pnlweek             7 hari terakhir  (juga: /pnl week)
+/pnltheme            pilih tema + lihat setting
+/pnltheme ocean      tema: midnight, ocean, sunset, aurora, gold, carbon, light
+/pnltheme bg #0f2027 #203a43 #2c5364   gradient custom (2–3 warna hex)
+/pnltheme bg off     kembali ke warna tema (hapus foto juga)
+/pnltheme unit sol   tampil dalam SOL (atau usd)
+/pnltheme title Nama Bot
+/pnltheme tz Asia/Jakarta
+```
+
+Background foto: kirim foto ke bot dengan caption `/pnlbg` (disimpan sebagai `pnl-bg.jpg`, gitignored; diberi overlay gelap supaya teks tetap terbaca). `/pnlbg off` untuk menghapus.
+
+Di bawah gambar ada tombol: ◀ / ▶ ganti bulan atau minggu, 📈 7 hari ↔ 📅 Bulan, 🎨 ganti tema, 💱 USD ↔ SOL.
+
+Isi gambar: total realized + % dari modal terpakai, PnL per hari (warna makin pekat = makin besar), jumlah trade & win per hari, win rate, jumlah trade, fee terkumpul, hari hijau/merah, hari terbaik/terburuk, trade terbaik, rata-rata lama hold, top 3 profit & loss, posisi open + unrealized, saldo wallet.
+
+Setting tersimpan di `user-config.json` (`pnlCalendarTheme`, `pnlCalendarUnit`, `pnlCalendarTz`, `pnlCalendarBg`, `pnlCalendarBgImage`, `pnlCalendarTitle`). Render memakai `@resvg/resvg-js` + font Inter (paket npm, tidak butuh font sistem) — setelah `git pull` jalankan `npm install`. Kalau renderer tidak terpasang, bot mengirim versi teks.
+
 ## Deploy di VPS (instalasi baru)
 
 Butuh Node.js 22+, git, dan PM2 (`npm i -g pm2`).

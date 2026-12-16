@@ -188,6 +188,57 @@ export async function editMessageWithButtons(text, messageId, inlineKeyboard) {
   });
 }
 
+// ─── Photos (PnL calendar) ───────────────────────────────────────
+async function postMultipart(method, fields, files = {}) {
+  if (!TOKEN || !chatId) return null;
+  const fd = new FormData();
+  fd.append("chat_id", String(chatId));
+  for (const [k, v] of Object.entries(fields)) if (v != null) fd.append(k, typeof v === "string" ? v : JSON.stringify(v));
+  for (const [k, buf] of Object.entries(files)) fd.append(k, new Blob([buf], { type: "image/png" }), `${k}.png`);
+  try {
+    const res = await fetch(`${BASE}/${method}`, { method: "POST", body: fd, signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) {
+      log("telegram_error", `${method} ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      return null;
+    }
+    return await res.json();
+  } catch (e) {
+    log("telegram_error", `${method} failed: ${netErr(e)}`);
+    return null;
+  }
+}
+
+/** Send a PNG with an HTML caption (max 1024 chars) and optional inline keyboard. */
+export async function sendPhoto(png, caption = "", inlineKeyboard = null) {
+  return postMultipart("sendPhoto", {
+    caption: String(caption).slice(0, 1024),
+    parse_mode: "HTML",
+    reply_markup: inlineKeyboard ? { inline_keyboard: inlineKeyboard } : null,
+  }, { photo: png });
+}
+
+/** Replace the photo + caption of an existing message (inline-keyboard navigation). */
+export async function editPhoto(messageId, png, caption = "", inlineKeyboard = null) {
+  if (!messageId) return null;
+  return postMultipart("editMessageMedia", {
+    message_id: String(messageId),
+    media: { type: "photo", media: "attach://pnl", caption: String(caption).slice(0, 1024), parse_mode: "HTML" },
+    reply_markup: inlineKeyboard ? { inline_keyboard: inlineKeyboard } : null,
+  }, { pnl: png });
+}
+
+/** Download a file sent to the bot (e.g. a background photo). Never logs the URL — it holds the token. */
+export async function downloadTelegramFile(fileId, maxBytes = 8 * 1024 * 1024) {
+  if (!TOKEN || !fileId) return null;
+  const meta = await postTelegramRaw("getFile", { file_id: fileId });
+  const p = meta?.result?.file_path;
+  if (!p) return null;
+  if (Number(meta.result.file_size) > maxBytes) throw new Error(`file too large (max ${Math.round(maxBytes / 1048576)} MB)`);
+  const res = await fetch(`https://api.telegram.org/file/bot${TOKEN}/${p}`, { signal: AbortSignal.timeout(60_000) });
+  if (!res.ok) throw new Error(`download failed (${res.status})`);
+  return { buffer: Buffer.from(await res.arrayBuffer()), path: p };
+}
+
 export async function answerCallbackQuery(callbackQueryId, text = "") {
   if (!TOKEN || !callbackQueryId) return null;
   return postTelegramRaw("answerCallbackQuery", {
@@ -403,7 +454,11 @@ async function poll(onMessage) {
           });
           continue;
         }
-        const msg = update.message;
+        let msg = update.message;
+        // A photo whose caption is a command (e.g. "/pnlbg") is passed on as that command + the photo's file id.
+        if (msg && !msg.text && Array.isArray(msg.photo) && msg.photo.length && String(msg.caption || "").trim().startsWith("/")) {
+          msg = { ...msg, text: String(msg.caption).trim(), photoFileId: msg.photo[msg.photo.length - 1].file_id };
+        }
         if (!msg?.text) continue;
         if (!isAuthorizedIncomingMessage(msg)) continue;
         await onMessage(msg);
@@ -433,6 +488,9 @@ const BOT_COMMANDS = [
   { command: "candidates", description: "Show latest cached candidates" },
   { command: "deploy",     description: "Deploy candidate by cached index" },
   { command: "briefing",   description: "Morning briefing" },
+  { command: "pnl",        description: "PnL calendar (month / week / 2026-11)" },
+  { command: "pnlweek",    description: "PnL last 7 days" },
+  { command: "pnltheme",   description: "PnL calendar theme / background" },
   { command: "hive",       description: "HiveMind sync status" },
   { command: "pause",      description: "Stop cron cycles" },
   { command: "resume",     description: "Start cron cycles again" },

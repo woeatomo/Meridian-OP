@@ -4,6 +4,9 @@
  * Run: node test/test-op.js
  */
 
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { config } from "../config.js";
 import { getDeterministicCloseRule } from "../exit-rules.js";
 import { recordTick, movementStats, assessDump, redCandleSignal, normalizeCandles, binMovePct, forgetPosition } from "../modules/dump-detector.js";
@@ -664,6 +667,48 @@ console.log("\n[21] rules-only screening (llmEnabled: false)");
   check("weak score but a narrative still passes the gate", pickCandidateNoLlm([mk("N", 20, { narr: true })], deps).pick?.pool.name === "N");
   check("empty list → no pick", pickCandidateNoLlm([], deps).pick === null);
   check("llmEnabled defaults to on", config.llm.enabled === true);
+}
+
+console.log("\n[22] PnL calendar");
+{
+  const C = await import("../modules/pnl-calendar.js");
+  const tz = "Asia/Jakarta";
+  check("dateKey buckets by timezone (23:30Z → next day in Jakarta)", C.dateKey("2026-12-15T23:30:00Z", tz) === "2026-12-16" && C.dateKey("2026-12-15T23:30:00Z", "UTC") === "2026-12-15");
+  const today = "2026-12-16";
+  const pm = (a) => JSON.stringify(C.parseMonthArg(a, today));
+  check("month args: '', 2026-11, 11/2025, nov, des 2025", pm("") === '{"year":2026,"month":12}' && pm("2026-11") === '{"year":2026,"month":11}'
+    && pm("11/2025") === '{"year":2025,"month":11}' && pm("nov") === '{"year":2026,"month":11}' && pm("des 2025") === '{"year":2025,"month":12}');
+  check("bare month after the current one means last year; junk → null", pm("12") === '{"year":2026,"month":12}' && C.parseMonthArg("13", today) === null && C.parseMonthArg("xyz", today) === null);
+  check("shiftMonth wraps years", JSON.stringify(C.shiftMonth({ year: 2026, month: 1 }, -1)) === '{"year":2025,"month":12}' && JSON.stringify(C.shiftMonth({ year: 2026, month: 12 }, 1)) === '{"year":2027,"month":1}');
+  check("parseColors keeps 2–3 valid hex colors", JSON.stringify(C.parseColors("#0f2027, #2c5364 nope")) === '["#0f2027","#2c5364"]' && C.parseColors("#fff") === null);
+  const trades = [
+    { recorded_at: "2026-12-16T02:00:00Z", pnl_usd: 5, fees_earned_usd: 1, initial_value_usd: 100, minutes_held: 60, pool_name: "A" },
+    { recorded_at: "2026-12-16T03:00:00Z", pnl_usd: -2, fees_earned_usd: 0.5, initial_value_usd: 100, minutes_held: 30, pool_name: "B" },
+    { recorded_at: "2026-12-10T03:00:00Z", pnl_usd: -1, pnl_sol_own: -0.004, initial_value_usd: 50, pool_name: "C" },
+  ];
+  const days = C.aggregateDaily(trades, { tz });
+  const d16 = days.get("2026-12-16");
+  check("daily aggregate: pnl, trades, wins/losses, fees", d16.pnl === 3 && d16.trades === 2 && d16.wins === 1 && d16.losses === 1 && d16.fees === 1.5);
+  check("SOL unit uses own SOL PnL when recorded, else USD / price", C.tradePnl(trades[2], "SOL", 200) === -0.004 && C.tradePnl(trades[0], "SOL", 200) === 0.025);
+  const week = C.buildView({ type: "week", endKey: today }, { trades, tz, unit: "USD", solPrice: 200, todayKey: today });
+  check("week view = 7 days ending today, cumulative ends at total", week.keys.length === 7 && week.keys[0] === "2026-12-10" && week.cumulative[6] === 2);
+  const s = week.summary;
+  check("summary: win rate, green/red days, best/worst day", Math.round(s.winRate) === 33 && s.greenDays === 1 && s.redDays === 1 && s.best.key === "2026-12-16" && s.worst.key === "2026-12-10");
+  const month = C.buildView({ type: "month", year: 2026, month: 2 }, { trades, tz, unit: "USD", todayKey: today });
+  check("month view has every day of the month", month.keys.length === 28 && month.summary.trades === 0);
+  const svg = C.renderSvg({ ...week, title: "<x>" }, C.calendarSettings({ pnlCalendar: { theme: "nope" } }));
+  check("SVG renders, unknown theme → midnight, text is escaped", svg.startsWith("<svg") && svg.includes("#0f0c29") && svg.includes("&lt;x&gt;") && !svg.includes("<x>"));
+  const kb = C.navKeyboard(week, C.calendarSettings({}));
+  check("week keyboard has no 'next' past today, has month/theme/unit buttons", !kb.flat().some((b) => b.text.includes("7 hari ▶")) && kb.flat().some((b) => b.callback_data === "pnl:m:2026-12") && kb.flat().every((b) => b.callback_data.length <= 64));
+  check("loadTrades separates paper and live rows", (() => {
+    const f = path.join(os.tmpdir(), `pnl-cal-${process.pid}.json`);
+    fs.writeFileSync(f, JSON.stringify({ performance: [{ recorded_at: "x", paper: true }, { recorded_at: "y" }] }));
+    const ok = C.loadTrades({ paper: true, file: f }).length === 1 && C.loadTrades({ paper: false, file: f })[0].recorded_at === "y";
+    fs.unlinkSync(f);
+    return ok;
+  })());
+  const png = await C.renderPng(svg);
+  check("PNG renders with the bundled font", png === null || (png.length > 10_000 && png.subarray(1, 4).toString() === "PNG"));
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);

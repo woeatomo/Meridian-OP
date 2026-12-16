@@ -49,6 +49,7 @@ import { appendDecision } from "./decision-log.js";
 import { REPO_ROOT, repoPath } from "./repo-root.js";
 import { isPaper, paperIsolationError, paperSummary } from "./modules/paper.js";
 import { pickCandidateNoLlm } from "./modules/no-llm-screener.js";
+import { handlePnlTelegram, PNL_HELP_LINES } from "./modules/pnl-telegram.js";
 
 const entrypointPath = process.env.pm_exec_path || process.argv[1];
 const indexPath = fileURLToPath(import.meta.url);
@@ -1421,6 +1422,7 @@ function formatHelpText() {
     "/candidates — show latest cached candidates",
     "/deploy <n> — deploy candidate by cached index",
     "/briefing — morning briefing",
+    ...PNL_HELP_LINES,
     "/guard — portfolio guard status (daily loss / kill switch)",
     "/regime — regime gate status + would-block vs normal deploy results",
     "/rpc — RPC endpoints status (active, cooling, errors)",
@@ -1533,6 +1535,10 @@ async function drainTelegramQueue() {
 async function telegramHandler(msg) {
   const text = msg?.text?.trim();
   if (!text) return;
+  // PnL calendar: read-only, answered immediately even while a cycle is busy.
+  if (text.startsWith("pnl:") || /^\/pnl(week|theme|bg)?(@\S+)?(\s|$)/i.test(text)) {
+    if (await handlePnlTelegram(msg, { getWalletBalances, getMyPositions, executeTool }).catch((e) => { log("pnl_calendar", e.message); return true; })) return;
+  }
   if (msg?.isCallback && text.startsWith("cfg:")) {
     try {
       await applySettingsMenuCallback(msg);

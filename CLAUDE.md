@@ -470,6 +470,13 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
   every candidate must pass `getLoneCandidateSkipReason`, ranked by `degenScore` + `opportunity.smartWalletScoreBonus`,
   deployed with the `/deploy` args. Management is already deterministic; INSTRUCTION positions are held (not evaluated)
   while hard rules still apply. Hourly health check is skipped.
+- **PnL calendar** (branch `v-03`, `modules/pnl-calendar.js` + `modules/pnl-telegram.js`): `/pnl [month]`, `/pnlweek`,
+  `/pnltheme`, photo+caption `/pnlbg`; callbacks `pnl:*` are routed in `legacy-index.js#telegramHandler` before the busy
+  queue (read-only). Data = `lessons.json performance` (`paper: true` rows in paper mode, the rest live), bucketed per day
+  in `config.pnlCalendar.timezone`. SVG → PNG via `@resvg/resvg-js` + bundled Inter (`@expo-google-fonts/inter`); falls back
+  to an HTML text calendar when the renderer is missing. Display keys `pnlCalendar*` go through `update_config` but never
+  write a `[SELF-TUNED]` lesson. Telegram helpers: `sendPhoto`, `editPhoto` (editMessageMedia), `downloadTelegramFile`
+  (never logs the file URL — it contains the bot token).
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)
