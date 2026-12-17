@@ -752,6 +752,13 @@ switch (subcommand) {
     break;
   }
 
+  // ── volwatch (Meridian-OP volume watch, log mode) ─────────────
+  case "volwatch": {
+    const { formatVolumeReport } = await import("./modules/volume-watch.js");
+    console.log(formatVolumeReport());
+    break;
+  }
+
   // ── guard (Meridian-OP portfolio guard) ───────────────────────
   case "guard": {
     const { formatGuardStatus, resetGuardNow, unblockDailyLoss } = await import("./modules/portfolio-runner.js");

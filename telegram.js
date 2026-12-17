@@ -428,6 +428,7 @@ const BOT_COMMANDS = [
   { command: "pause",      description: "Stop cron cycles" },
   { command: "resume",     description: "Start cron cycles again" },
   { command: "guard",      description: "Portfolio guard status / reset" },
+  { command: "volwatch",   description: "Volume collapse + 1h yield report" },
   { command: "regime",     description: "Regime gate status + report" },
   { command: "rpc",        description: "RPC endpoints status" },
   { command: "stop",       description: "Shut down agent" },

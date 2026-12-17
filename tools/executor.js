@@ -249,6 +249,8 @@ function normalizeConfigValue(key, value) {
     "pnlRpcUrl",
     "gmgnFeeSource",
     "gmgnApiKey",
+    "volumeWatchMode",
+    "regimeGateMode",
   ]);
   if (value === null) return null;
   if (booleanKeys.has(key)) return coerceBoolean(value, key);
@@ -508,6 +510,10 @@ const toolMap = {
       rpcErrorWindowSec: ["management", "rpcErrorWindowSec"],
       rpcErrorCooldownSec: ["management", "rpcErrorCooldownSec"],
       regimeGateMode: ["management", "regimeGateMode"],
+      volumeWatchMode: ["management", "volumeWatchMode"],
+      volumeCollapseRatio: ["management", "volumeCollapseRatio"],
+      volumeRecentMin: ["management", "volumeRecentMin"],
+      volumeBaseMin: ["management", "volumeBaseMin"],
       regimeSol24hDropPct: ["management", "regimeSol24hDropPct"],
       regimeBtc1hDropPct: ["management", "regimeBtc1hDropPct"],
       regimeUseTrendRule: ["management", "regimeUseTrendRule"],
@@ -690,7 +696,7 @@ const toolMap = {
 
     // Skip repeated volatility-driven interval changes; they are operational tuning, not reusable lessons.
     const lessonsKeys = Object.keys(applied).filter(
-      k => !k.startsWith("_") && k !== "managementIntervalMin" && k !== "screeningIntervalMin"
+      k => !k.startsWith("_") && k !== "managementIntervalMin" && k !== "screeningIntervalMin" && !["volumeWatchMode", "volumeCollapseRatio", "volumeRecentMin", "volumeBaseMin"].includes(k)
     );
     if (lessonsKeys.length > 0) {
       const summary = lessonsKeys.map(k => `${k}=${applied[k]}`).join(", ");

@@ -448,6 +448,13 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
 - **Reshape trend gate**: `decideReshape` holds when the pool's 1h price change ≤ −`reshapeMax1hDropPct` (8); the runner
   fetches candles only once every other guard already says RESHAPE. `cli.js reshapes` compares reshaped vs never-reshaped closes.
 - **Dump history persistence**: `enableHistoryPersistence(repoPath("dump-history.json"))` in both runtimes' start.
+- **Volume watch** (`modules/volume-watch.js`, `volumeWatchMode` off | log (default), on op-v2 and v-03): the legacy
+  management cycle calls `watchVolume(p, tracked)` per position → `volume_ratio_1h` / `volume_collapsed` (avg 5m-candle
+  volume last `volumeRecentMin` vs the `volumeBaseMin` before, < `volumeCollapseRatio`) and `yield_1h_pct` / `yield_1h_x24`
+  / `yield_1h_low` (pool-discovery `fee`/`tvl`, timeframe=1h, cached 5 min; ×24 compared with `minFeePerTvl24h`). Shown
+  in the report line; flags (first time + PnL at flag) per lineage in `volume-watch-log.json` (gitignored, `started_at`
+  stamped once). `cli.js volwatch` / `/volwatch` compare closes flagged vs never flagged. **Never feeds an exit.**
+  Standalone runtime not wired.
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)

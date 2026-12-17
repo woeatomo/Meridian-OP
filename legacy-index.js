@@ -44,6 +44,7 @@ import { stageSignals } from "./signal-tracker.js";
 import { getWeightsSummary } from "./signal-weights.js";
 import { bootstrapHiveMind, ensureAgentId, getHiveMindPullMode, isHiveMindEnabled, pullHiveMindLessons, pullHiveMindPresets, registerHiveMindAgent, startHiveMindBackgroundSync } from "./hivemind.js";
 import { appendDecision } from "./decision-log.js";
+import { watchVolume, formatVolumeLine, formatVolumeReport } from "./modules/volume-watch.js";
 
 import { REPO_ROOT, repoPath } from "./repo-root.js";
 
@@ -289,6 +290,8 @@ export async function runManagementCycle({ silent = false } = {}) {
       recordPositionSnapshot(p.pool, p);
       return { ...p, recall: recallForPool(p.pool) };
     });
+    // Meridian-OP volume watch (log only — volume collapse + 1h yield, never changes exits).
+    for (const p of positionData) p.volume_watch = await watchVolume(p, getTrackedPosition(p.position));
 
     // JS exit checks. Management is the slow cron backstop: raise peak immediately
     // (confirmTicks=1) and act on detected exits directly. Real-time 2-tick
@@ -342,6 +345,7 @@ export async function runManagementCycle({ silent = false } = {}) {
       const unclaimed = config.management.solMode ? `◎${p.unclaimed_fees_usd ?? "?"}` : `$${p.unclaimed_fees_usd ?? "?"}`;
       const statusLabel = act.action === "INSTRUCTION" ? "HOLD (instruction)" : act.action;
       let line = `**${p.pair}** | Age: ${p.age_minutes ?? "?"}m | Val: ${val} | Unclaimed: ${unclaimed} | PnL: ${p.pnl_pct ?? "?"}% | Yield: ${p.fee_per_tvl_24h ?? "?"}% | ${inRange} | ${statusLabel}`;
+      if (p.volume_watch && formatVolumeLine(p.volume_watch)) line += `\n${formatVolumeLine(p.volume_watch)}`;
       if (p.instruction) line += `\nNote: "${p.instruction}"`;
       if (act.action === "CLOSE" && act.rule === "exit") line += `\n⚡ Trailing TP: ${act.reason}`;
       if (act.action === "CLOSE" && act.rule && act.rule !== "exit") line += `\nRule ${act.rule}: ${act.reason}`;
@@ -1326,6 +1330,7 @@ function formatHelpText() {
     "/candidates — show latest cached candidates",
     "/deploy <n> — deploy candidate by cached index",
     "/briefing — morning briefing",
+    "/volwatch — volume collapse + 1h yield report (log mode)",
     "/guard — portfolio guard status (daily loss / kill switch)",
     "/regime — regime gate status + would-block vs normal deploy results",
     "/rpc — RPC endpoints status (active, cooling, errors)",
@@ -1462,6 +1467,11 @@ async function telegramHandler(msg) {
 
   if (text === "/rpc") {
     await sendMessage(formatRpcStatus()).catch(() => {});
+    return;
+  }
+
+  if (text === "/volwatch") {
+    await sendMessage(formatVolumeReport()).catch(() => {});
     return;
   }
 

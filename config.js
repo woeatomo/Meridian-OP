@@ -248,6 +248,11 @@ export const config = {
     rpcErrorThreshold:        u.rpcErrorThreshold        ?? 3,    // error 5xx/timeout dalam window -> pindah
     rpcErrorWindowSec:        u.rpcErrorWindowSec        ?? 30,
     rpcErrorCooldownSec:      u.rpcErrorCooldownSec      ?? 120,
+    // Meridian-OP: volume watch (modules/volume-watch.js) — "off" | "log". Log only: never changes exits.
+    volumeWatchMode:        u.volumeWatchMode        ?? "log",
+    volumeCollapseRatio:    u.volumeCollapseRatio    ?? 0.3,   // last-hour volume < 30% of the 4h before
+    volumeRecentMin:        u.volumeRecentMin        ?? 60,
+    volumeBaseMin:          u.volumeBaseMin          ?? 240,
     // Meridian-OP: Regime gate (modules/regime-runner.js) — "off" | "log" | "enforce".
     regimeGateMode:         u.regimeGateMode         ?? "log",
     regimeSol24hDropPct:    u.regimeSol24hDropPct    ?? -10,
