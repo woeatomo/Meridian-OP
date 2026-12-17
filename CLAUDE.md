@@ -483,7 +483,7 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
   breakeven hours, shown in the report line. Samples (throttled `reboundSampleMin`, keyed by lineage root) go to
   `rebound-log.json` (gitignored); a later tick with PnL ≥ 0 marks them recovered. `buildReboundReport` joins with
   `lessons.json performance` (position / lineage_root) → per score bucket + per signal. `cli.js rebound`, Telegram
-  `/rebound`. **Never feeds an exit decision** — calibrate first. `rebound*` and `regimeGateMode` are string keys in update_config.
+  `/rebound`. Uses volume watch fields when present (`yield_1h_x24` for breakeven, `volume_collapsed` → `vol_dead`). **Never feeds an exit decision** — calibrate first. `rebound*` and `regimeGateMode` are string keys in update_config.
 - **Volume watch** (`modules/volume-watch.js`, `volumeWatchMode` off | log (default), on op-v2 and v-03): the legacy
   management cycle calls `watchVolume(p, tracked)` per position → `volume_ratio_1h` / `volume_collapsed` (avg 5m-candle
   volume last `volumeRecentMin` vs the `volumeBaseMin` before, < `volumeCollapseRatio`) and `yield_1h_pct` / `yield_1h_x24`

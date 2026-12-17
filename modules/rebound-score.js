@@ -40,6 +40,7 @@ export const REASON_LABELS = {
   be_ok: "fee tutup rugi < 12 jam",
   be_slow: "fee tutup rugi < 24 jam",
   be_none: "fee tak cukup tutup rugi",
+  vol_dead: "pool sepi (volume 1j anjlok)",
 };
 
 /** Volume of the last 3 candles vs the 9 before them (null when too few candles). */
@@ -76,8 +77,11 @@ export function scoreRebound(p, ctx = {}) {
     oor_side: p.oor_side ?? null,
     wallet_exit: p.wallet_exit_signal === true,
     fee_per_tvl_24h: num(p.fee_per_tvl_24h),
+    yield_1h_x24: num(p.yield_1h_x24),      // from volume watch, when on
+    volume_collapsed: p.volume_collapsed === true,
   };
-  f.hours_to_breakeven = r2(hoursToBreakeven(f.pnl_pct, f.fee_per_tvl_24h));
+  // Prefer the last hour's yield (volume watch) over the lagging 24h figure.
+  f.hours_to_breakeven = r2(hoursToBreakeven(f.pnl_pct, f.yield_1h_x24 ?? f.fee_per_tvl_24h));
 
   let s = 50;
   const reasons = [];
@@ -104,6 +108,7 @@ export function scoreRebound(p, ctx = {}) {
     if (f.vol_ratio < 0.6) add(5, "sell_fading");
     else if (f.vol_ratio > 2) add(-10, "sell_growing");
   }
+  if (f.volume_collapsed) add(-5, "vol_dead");
   if (f.oor_side === "left") add(-15, "oor_left");
   else if (f.in_range) add(5, "in_range");
   if (f.wallet_exit) add(-25, "smart_exit");

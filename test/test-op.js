@@ -766,6 +766,9 @@ console.log("\n[23] rebound score (log mode)");
     off === null && up === null && fetched === 1 && down?.score != null && JSON.parse(fs.readFileSync(file, "utf8")).entries.ROOT);
   fs.unlinkSync(file);
   check("reboundMode defaults to log", R.reboundSettings(config).mode === "log");
+  const withVw = R.scoreRebound({ pnl_pct: -4, fee_per_tvl_24h: 48, yield_1h_x24: 4, volume_collapsed: true }, {});
+  check("rebound uses the 1h yield for breakeven (24h) and flags a dead pool",
+    withVw.features.hours_to_breakeven === 24 && withVw.reasons.includes("vol_dead") && withVw.reasons.includes("be_slow"));
 }
 
 console.log("\n[VW] volume watch (log mode)");
