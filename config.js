@@ -274,6 +274,11 @@ export const config = {
     reboundMode:            u.reboundMode            ?? "log",
     reboundMinLossPct:      u.reboundMinLossPct      ?? 1,     // score/sample once PnL <= -X%
     reboundSampleMin:       u.reboundSampleMin       ?? 5,     // min minutes between samples per position
+    // Meridian-OP: volume watch (modules/volume-watch.js) — "off" | "log". Log only: never changes exits.
+    volumeWatchMode:        u.volumeWatchMode        ?? "log",
+    volumeCollapseRatio:    u.volumeCollapseRatio    ?? 0.3,   // last-hour volume < 30% of the 4h before
+    volumeRecentMin:        u.volumeRecentMin        ?? 60,
+    volumeBaseMin:          u.volumeBaseMin          ?? 240,
     // Meridian-OP: Regime gate (modules/regime-runner.js) — "off" | "log" | "enforce".
     regimeGateMode:         u.regimeGateMode         ?? "log",
     regimeSol24hDropPct:    u.regimeSol24hDropPct    ?? -10,

@@ -296,6 +296,23 @@ node cli.js rebound   (VPS)
 
 Laporan menunjukkan per kelompok skor (tinggi / sedang / rendah) berapa persen yang sempat kembali ke PnL ≥ 0, rata-rata PnL saat close, dan per sinyal. Tunggu ≥ 30 sampel yang sudah ada hasilnya sebelum menyimpulkan. Setting: `reboundMode` (`off` / `log`), `reboundMinLossPct`, `reboundSampleMin` (jeda antar sampel, menit) — bisa lewat `/setcfg`.
 
+## Volume watch: volume anjlok + yield 1 jam (mode log)
+
+Setiap cycle management, per posisi open:
+
+- **Volume anjlok**: rata-rata volume candle 5m selama 1 jam terakhir dibanding 4 jam sebelumnya. Ditandai kalau < 30%.
+- **Yield 1 jam**: fee ÷ TVL pool selama 1 jam terakhir, juga dikali 24 supaya bisa dibandingkan dengan `Yield` (24 jam). Ditandai rendah kalau ×24 < `minFeePerTvl24h`.
+
+Contoh di laporan management:
+
+```
+📊 Vol 1j 22% dari rata² 4j ⚠️ anjlok · Yield 1j×24 3.1% ⚠️ rendah
+```
+
+**Mode log saja** — tidak menutup atau menahan posisi. Flag pertama (waktu + PnL saat itu) dicatat di `volume-watch-log.json` (gitignored). `/volwatch` (Telegram) atau `node cli.js volwatch` membandingkan posisi yang kena flag vs yang tidak: win rate, PnL rata-rata, dan perubahan PnL setelah flag muncul. Tunggu ≥ 30 close sebelum menyimpulkan.
+
+Setting (bisa lewat `/setcfg`): `volumeWatchMode` (`log` / `off`), `volumeCollapseRatio` (0.3), `volumeRecentMin` (60), `volumeBaseMin` (240). Hanya mode legacy.
+
 ## Deploy di VPS (instalasi baru)
 
 Butuh Node.js 22+, git, dan PM2 (`npm i -g pm2`).

@@ -760,6 +760,13 @@ switch (subcommand) {
     break;
   }
 
+  // ── volwatch (Meridian-OP volume watch, log mode) ─────────────
+  case "volwatch": {
+    const { formatVolumeReport } = await import("./modules/volume-watch.js");
+    console.log(formatVolumeReport());
+    break;
+  }
+
   // ── guard (Meridian-OP portfolio guard) ───────────────────────
   case "paper": {
     // Meridian-OP: paper wallet status / reset.  cli.js paper  |  cli.js paper --reset [--sol 2] [--usdc 100]

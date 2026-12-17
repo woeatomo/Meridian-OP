@@ -252,6 +252,7 @@ function normalizeConfigValue(key, value) {
     "pnlRpcUrl",
     "gmgnFeeSource",
     "gmgnApiKey",
+    "volumeWatchMode",
     "pnlCalendarTheme",
     "pnlCalendarUnit",
     "pnlCalendarTz",
@@ -522,6 +523,10 @@ const toolMap = {
       rpcErrorWindowSec: ["management", "rpcErrorWindowSec"],
       rpcErrorCooldownSec: ["management", "rpcErrorCooldownSec"],
       regimeGateMode: ["management", "regimeGateMode"],
+      volumeWatchMode: ["management", "volumeWatchMode"],
+      volumeCollapseRatio: ["management", "volumeCollapseRatio"],
+      volumeRecentMin: ["management", "volumeRecentMin"],
+      volumeBaseMin: ["management", "volumeBaseMin"],
       reboundMode: ["management", "reboundMode"],
       reboundMinLossPct: ["management", "reboundMinLossPct"],
       reboundSampleMin: ["management", "reboundSampleMin"],
@@ -715,7 +720,7 @@ const toolMap = {
 
     // Skip repeated volatility-driven interval changes; they are operational tuning, not reusable lessons.
     const lessonsKeys = Object.keys(applied).filter(
-      k => !k.startsWith("_") && !k.startsWith("pnlCalendar") && !k.startsWith("rebound") && k !== "managementIntervalMin" && k !== "screeningIntervalMin"
+      k => !k.startsWith("_") && !k.startsWith("pnlCalendar") && !k.startsWith("rebound") && k !== "managementIntervalMin" && k !== "screeningIntervalMin" && !["volumeWatchMode", "volumeCollapseRatio", "volumeRecentMin", "volumeBaseMin"].includes(k)
     );
     if (lessonsKeys.length > 0) {
       const summary = lessonsKeys.map(k => `${k}=${applied[k]}`).join(", ");

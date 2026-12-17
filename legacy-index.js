@@ -45,6 +45,7 @@ import { stageSignals } from "./signal-tracker.js";
 import { getWeightsSummary } from "./signal-weights.js";
 import { bootstrapHiveMind, ensureAgentId, getHiveMindPullMode, isHiveMindEnabled, pullHiveMindLessons, pullHiveMindPresets, registerHiveMindAgent, startHiveMindBackgroundSync } from "./hivemind.js";
 import { appendDecision } from "./decision-log.js";
+import { watchVolume, formatVolumeLine, formatVolumeReport } from "./modules/volume-watch.js";
 
 import { REPO_ROOT, repoPath } from "./repo-root.js";
 import { isPaper, paperIsolationError, paperSummary } from "./modules/paper.js";
@@ -306,6 +307,8 @@ export async function runManagementCycle({ silent = false } = {}) {
       recordPositionSnapshot(p.pool, p);
       return { ...p, recall: recallForPool(p.pool) };
     });
+    // Meridian-OP volume watch (log only — volume collapse + 1h yield, never changes exits).
+    for (const p of positionData) p.volume_watch = await watchVolume(p, getTrackedPosition(p.position));
     // Meridian-OP rebound score (log only — never changes the exit decision below).
     for (const p of positionData) p.rebound = await scoreAndRecord(p, getTrackedPosition(p.position));
 
@@ -362,6 +365,7 @@ export async function runManagementCycle({ silent = false } = {}) {
       const statusLabel = act.action === "INSTRUCTION" ? "HOLD (instruction)" : act.action;
       let line = `**${p.pair}** | Age: ${p.age_minutes ?? "?"}m | Val: ${val} | Unclaimed: ${unclaimed} | PnL: ${p.pnl_pct ?? "?"}% | Yield: ${p.fee_per_tvl_24h ?? "?"}% | ${inRange} | ${statusLabel}`;
       if (p.rebound) line += `\n↺ Rebound ${p.rebound.score}/100 (${p.rebound.label})${p.rebound.reasons.length ? `: ${formatReasons(p.rebound.reasons)}` : ""}`;
+      if (p.volume_watch && formatVolumeLine(p.volume_watch)) line += `\n${formatVolumeLine(p.volume_watch)}`;
       if (p.instruction) line += `\nNote: "${p.instruction}"`;
       if (act.action === "CLOSE" && act.rule === "exit") line += `\n⚡ Trailing TP: ${act.reason}`;
       if (act.action === "CLOSE" && act.rule && act.rule !== "exit") line += `\nRule ${act.rule}: ${act.reason}`;
@@ -1428,6 +1432,7 @@ function formatHelpText() {
     "/briefing — morning briefing",
     ...PNL_HELP_LINES,
     "/rebound — rebound score report (log mode)",
+    "/volwatch — volume collapse + 1h yield report (log mode)",
     "/guard — portfolio guard status (daily loss / kill switch)",
     "/regime — regime gate status + would-block vs normal deploy results",
     "/rpc — RPC endpoints status (active, cooling, errors)",
@@ -1573,6 +1578,11 @@ async function telegramHandler(msg) {
 
   if (text === "/rebound") {
     await sendMessage(formatReboundReport()).catch(() => {});
+    return;
+  }
+
+  if (text === "/volwatch") {
+    await sendMessage(formatVolumeReport()).catch(() => {});
     return;
   }
 

@@ -768,5 +768,55 @@ console.log("\n[23] rebound score (log mode)");
   check("reboundMode defaults to log", R.reboundSettings(config).mode === "log");
 }
 
+console.log("\n[VW] volume watch (log mode)");
+{
+  const V = await import("../modules/volume-watch.js");
+  const vfs = (await import("fs")).default, vos = (await import("os")).default, vpath = (await import("path")).default;
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  const cs = (vols) => vols.map((v) => ({ open: 1, close: 1, volume: v }));
+  const quiet = V.volumeCollapse(cs([...Array(48).fill(100), ...Array(12).fill(20)]));
+  check("volume 1h at 20% of the 4h before → collapsed", quiet.ratio === 0.2 && quiet.collapsed === true);
+  check("steady volume → not collapsed", V.volumeCollapse(cs(Array(60).fill(100))).collapsed === false);
+  check("too little history / zero base → null", V.volumeCollapse(cs(Array(20).fill(100))) === null && V.volumeCollapse(cs([...Array(48).fill(0), ...Array(12).fill(5)])) === null);
+  check("half the base window is enough", V.volumeCollapse(cs([...Array(24).fill(100), ...Array(12).fill(10)]))?.collapsed === true);
+  const y = V.shortYield({ fee: 50, tvl: 10000, active_tvl: 1000 });
+  check("1h yield = fee/tvl (API field 'fee'), ×24", near(y.yield_1h_pct, 0.5) && y.yield_1h_x24 === 12);
+  check("1h yield null without fee or tvl", V.shortYield({ tvl: 1 }) === null && V.shortYield({ fee: 1, tvl: 0 }) === null && V.shortYield(null) === null);
+  const st = { mode: "log", collapseRatio: 0.3, recentMin: 60, baseMin: 240, minFeePerTvl24h: 7 };
+  const a = V.assessVolume({}, { candles: cs([...Array(48).fill(100), ...Array(12).fill(20)]), poolRow: { fee: 10, tvl: 10000 }, settings: st });
+  check("assess: both flags (yield 0.1%×24 = 2.4% < 7%)", a.volume_flags.join() === "volume_collapse,yield_1h_low" && a.yield_1h_x24 === 2.4);
+  check("report line mentions both warnings", /anjlok/.test(V.formatVolumeLine(a)) && /rendah/.test(V.formatVolumeLine(a)) && V.formatVolumeLine(null) === "");
+
+  const file = vpath.join(vos.tmpdir(), `volwatch-${process.pid}.json`);
+  const lessons = vpath.join(vos.tmpdir(), `volwatch-lessons-${process.pid}.json`);
+  const T = Date.UTC(2026, 11, 1);
+  const row = (pos, pnl) => ({ position: pos, pool: "P", pair: pos, pnl_pct: pnl });
+  const deps = (candles, poolRow) => ({ getCandles: async () => cs(candles), getPoolRow: async () => poolRow, file, settings: st });
+  const pA = row("A", -2);
+  const r1 = await V.watchVolume(pA, null, { ...deps([...Array(48).fill(100), ...Array(12).fill(10)], { fee: 100, tvl: 10000 }), now: T });
+  check("watchVolume mutates the row + logs the flag with PnL at flag", pA.volume_collapsed === true && r1.volume_flags.includes("volume_collapse")
+    && JSON.parse(vfs.readFileSync(file, "utf8")).entries.A.flags.volume_collapse.pnl_at_flag === -2);
+  await V.watchVolume(row("A", -5), null, { ...deps([...Array(48).fill(100), ...Array(12).fill(10)], null), now: T + 600_000 });
+  const logA = JSON.parse(vfs.readFileSync(file, "utf8"));
+  check("first flag kept (time + PnL), count grows; started_at stamped", logA.entries.A.flags.volume_collapse.pnl_at_flag === -2 && logA.entries.A.flags.volume_collapse.count === 2 && logA.started_at);
+  await V.watchVolume(row("B", 1), { lineage: { root_position: "BR" } }, { ...deps(Array(60).fill(100), { fee: 100, tvl: 10000 }), now: T });
+  check("no flag → no entry", !JSON.parse(vfs.readFileSync(file, "utf8")).entries.BR);
+  const off = await V.watchVolume(row("C", 0), null, { ...deps([], null), settings: { ...st, mode: "off" } });
+  const broken = await V.watchVolume(row("D", 0), null, { getCandles: async () => { throw new Error("x"); }, getPoolRow: async () => null, file, settings: st });
+  check("off → null; fetch errors never throw", off === null && broken !== null && broken.volume_flags.length === 0);
+  vfs.writeFileSync(lessons, JSON.stringify({ performance: [
+    { position: "OLD", pnl_pct: 9, recorded_at: "2026-11-01T00:00:00Z" },
+    { position: "A", pnl_pct: -8, recorded_at: "2026-12-02T00:00:00Z" },
+    { position: "B2", lineage_root: "BR", pnl_pct: 3, recorded_at: "2026-12-02T00:00:00Z" },
+  ] }));
+  const rep = V.buildVolumeReport({ logFile: file, lessonsFile: lessons, paper: false });
+  const vc = rep.flags.find((f) => f.flag === "volume_collapse");
+  check("report: closes before the watch started are ignored", rep.closes === 2);
+  check("report: flagged = A (−8, −6 after flag), not flagged = B (+3)", vc.flagged.n === 1 && vc.flagged.avgPnl === -8 && vc.flagged.avgAfter === -6 && vc.notFlagged.n === 1 && vc.notFlagged.winPct === 100);
+  check("report text renders", /volume anjlok/.test(V.formatVolumeReport(rep)) && /setelah flag −?-?6\.0%|setelah flag -6\.0%/.test(V.formatVolumeReport(rep)));
+  vfs.unlinkSync(file); vfs.unlinkSync(lessons);
+  check("volumeWatchMode defaults to log", V.volumeWatchSettings(config).mode === "log");
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);
