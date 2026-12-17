@@ -753,6 +753,13 @@ switch (subcommand) {
     break;
   }
 
+  // ── rebound (Meridian-OP rebound score, log mode) ─────────────
+  case "rebound": {
+    const { formatReboundReport } = await import("./modules/rebound-score.js");
+    console.log(formatReboundReport());
+    break;
+  }
+
   // ── guard (Meridian-OP portfolio guard) ───────────────────────
   case "paper": {
     // Meridian-OP: paper wallet status / reset.  cli.js paper  |  cli.js paper --reset [--sol 2] [--usdc 100]

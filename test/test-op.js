@@ -711,5 +711,62 @@ console.log("\n[22] PnL calendar");
   check("PNG renders with the bundled font", png === null || (png.length > 10_000 && png.subarray(1, 4).toString() === "PNG"));
 }
 
+console.log("\n[23] rebound score (log mode)");
+{
+  const R = await import("../modules/rebound-score.js");
+  const candles = (closes, vols) => closes.map((c, i) => ({ ts: i, open: i ? closes[i - 1] : c, close: c, volume: vols ? vols[i] : 100 }));
+  check("hours to breakeven: −4% at 8%/24h → 12h; profit → 0; no yield → null",
+    R.hoursToBreakeven(-4, 8) === 12 && R.hoursToBreakeven(1, 8) === 0 && R.hoursToBreakeven(-4, null) === null);
+  check("volume trend = last 3 vs 9 before", R.volumeTrend(candles(Array(12).fill(1), [...Array(9).fill(100), 50, 50, 50])) === 0.5 && R.volumeTrend([]) === null);
+  const good = R.scoreRebound({ pnl_pct: -3, dump_confirmed: false, price_change_15m_pct: 1, active_bin: 105, low_bin_10m: 100, bins_down_10m: 6, in_range: true, oor_side: null, fee_per_tvl_24h: 24 },
+    { candles: candles([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1.02], [...Array(9).fill(100), 40, 40, 40]) });
+  check("stabilising + bouncing + fast fee breakeven → high", good.score >= 65 && good.label === "tinggi" && good.reasons.includes("bounce") && good.reasons.includes("be_fast"));
+  const bad = R.scoreRebound({ pnl_pct: -12, dump_confirmed: true, price_change_15m_pct: -7, active_bin: 80, low_bin_10m: 80, bins_down_10m: 12, in_range: false, oor_side: "left", wallet_exit_signal: true, fee_per_tvl_24h: 3 },
+    { candles: candles([1, 0.98, 0.96, 0.94, 0.92, 0.9, 0.88, 0.86, 0.84, 0.82, 0.8, 0.78, 0.75], [...Array(10).fill(100), 400, 400, 400]) });
+  check("live dump + OOR left + smart exit → 0 (clamped), all reasons listed", bad.score === 0 && bad.label === "rendah"
+    && ["dump_active", "m15_dumping", "at_low", "h1_crash", "sell_growing", "oor_left", "smart_exit", "be_none"].every((c) => bad.reasons.includes(c)));
+  const bare = R.scoreRebound({ pnl_pct: -2 }, {});
+  check("missing data is neutral (no candles, no bins)", bare.features.change_1h_pct === null && bare.features.bounce_bins === null && !bare.reasons.includes("h1_up"));
+  check("formatReasons maps codes to labels", R.formatReasons(["dump_active", "bounce"]) === "dump masih aktif, mantul dari low 10m");
+
+  const file = path.join(os.tmpdir(), `rebound-${process.pid}.json`);
+  const lessons = path.join(os.tmpdir(), `rebound-lessons-${process.pid}.json`);
+  const st = { mode: "log", minLossPct: 1, sampleEveryMin: 5 };
+  const T = Date.UTC(2026, 11, 1);
+  const res = (score) => ({ score, reasons: score >= 65 ? ["bounce"] : ["dump_active"], features: {} });
+  const obs = (key, pnl, t, score) => R.observeRebound({ key, position: key, pool: "P", pair: key, pnl, result: score == null ? null : res(score) }, { file, now: T + t * 60_000, settings: st });
+  obs("A", -0.5, 0, 70);
+  check("loss smaller than minLossPct is not sampled", !fs.existsSync(file));
+  obs("A", -3, 0, 70); obs("A", -4, 2, 70); obs("A", -2, 6, 70);
+  let log1 = JSON.parse(fs.readFileSync(file, "utf8")).entries.A;
+  check("samples throttled to one per 5 min, min_pnl tracked", log1.samples.length === 2 && log1.min_pnl === -4);
+  obs("A", 0.4, 10, null);
+  log1 = JSON.parse(fs.readFileSync(file, "utf8")).entries.A;
+  check("PnL back ≥ 0 marks earlier samples recovered", log1.samples.every((x) => x.recovered_at));
+  obs("A", -5, 20, 30);
+  obs("B", -6, 0, 20); obs("B", -8, 10, 20);
+  obs("C", -3, 0, 50);
+  fs.writeFileSync(lessons, JSON.stringify({ performance: [
+    { position: "A", pnl_pct: -6, paper: true }, { position: "B2", lineage_root: "B", pnl_pct: -10, paper: true },
+  ] }));
+  const rep = R.buildReboundReport({ logFile: file, lessonsFile: lessons, paper: true });
+  const hi = rep.buckets[0], mid = rep.buckets[1], lo = rep.buckets[2];
+  check("report: high bucket recovered 2/2", hi.samples === 2 && hi.recovered === 2 && hi.recoveredPct === 100);
+  check("report: low bucket = A's later sample + B (joined via lineage_root) failed", lo.samples === 3 && lo.failed === 3 && lo.recoveredPct === 0 && Math.round(lo.avgFinalPnl) === -9);
+  check("report: still-open, not recovered → pending", mid.pending === 1 && mid.recoveredPct === null);
+  check("report text renders + per-signal rows", /pulih 100%/.test(R.formatReboundReport(rep)) && rep.reasons.some((r) => r.code === "dump_active" && r.recoveredPct === 0));
+  fs.unlinkSync(file); fs.unlinkSync(lessons);
+
+  let fetched = 0;
+  const getCandles = async () => { fetched++; return null; };
+  const off = await R.scoreAndRecord({ pnl_pct: -5, position: "X", pool: "P" }, null, { getCandles, file, settings: { ...st, mode: "off" } });
+  const up = await R.scoreAndRecord({ pnl_pct: 2, position: "X", pool: "P" }, null, { getCandles, file, settings: st });
+  const down = await R.scoreAndRecord({ pnl_pct: -5, position: "X", pool: "P" }, { lineage: { root_position: "ROOT" } }, { getCandles, file, settings: st });
+  check("off → nothing; profit → no candle fetch; loss → scored under the lineage root",
+    off === null && up === null && fetched === 1 && down?.score != null && JSON.parse(fs.readFileSync(file, "utf8")).entries.ROOT);
+  fs.unlinkSync(file);
+  check("reboundMode defaults to log", R.reboundSettings(config).mode === "log");
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

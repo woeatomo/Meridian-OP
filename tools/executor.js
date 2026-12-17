@@ -258,6 +258,8 @@ function normalizeConfigValue(key, value) {
     "pnlCalendarBg",
     "pnlCalendarBgImage",
     "pnlCalendarTitle",
+    "regimeGateMode",
+    "reboundMode",
   ]);
   if (value === null) return null;
   if (booleanKeys.has(key)) return coerceBoolean(value, key);
@@ -520,6 +522,9 @@ const toolMap = {
       rpcErrorWindowSec: ["management", "rpcErrorWindowSec"],
       rpcErrorCooldownSec: ["management", "rpcErrorCooldownSec"],
       regimeGateMode: ["management", "regimeGateMode"],
+      reboundMode: ["management", "reboundMode"],
+      reboundMinLossPct: ["management", "reboundMinLossPct"],
+      reboundSampleMin: ["management", "reboundSampleMin"],
       regimeSol24hDropPct: ["management", "regimeSol24hDropPct"],
       regimeBtc1hDropPct: ["management", "regimeBtc1hDropPct"],
       regimeUseTrendRule: ["management", "regimeUseTrendRule"],
@@ -710,7 +715,7 @@ const toolMap = {
 
     // Skip repeated volatility-driven interval changes; they are operational tuning, not reusable lessons.
     const lessonsKeys = Object.keys(applied).filter(
-      k => !k.startsWith("_") && !k.startsWith("pnlCalendar") && k !== "managementIntervalMin" && k !== "screeningIntervalMin"
+      k => !k.startsWith("_") && !k.startsWith("pnlCalendar") && !k.startsWith("rebound") && k !== "managementIntervalMin" && k !== "screeningIntervalMin"
     );
     if (lessonsKeys.length > 0) {
       const summary = lessonsKeys.map(k => `${k}=${applied[k]}`).join(", ");

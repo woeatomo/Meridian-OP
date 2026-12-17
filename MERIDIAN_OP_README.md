@@ -277,6 +277,25 @@ Isi gambar: total realized + % dari modal terpakai, PnL per hari (warna makin pe
 
 Setting tersimpan di `user-config.json` (`pnlCalendarTheme`, `pnlCalendarUnit`, `pnlCalendarTz`, `pnlCalendarBg`, `pnlCalendarBgImage`, `pnlCalendarTitle`). Render memakai `@resvg/resvg-js` + font Inter (paket npm, tidak butuh font sistem) — setelah `git pull` jalankan `npm install`. Kalau renderer tidak terpasang, bot mengirim versi teks.
 
+## Skor rebound (mode log) — branch `v-03`
+
+Setiap cycle management, posisi yang minus ≥ `reboundMinLossPct` (1%) diberi skor 0–100: seberapa besar peluang pulih. Skor tampil di laporan management Telegram, contoh:
+
+```
+↺ Rebound 72/100 (tinggi): 15m sudah hijau, mantul dari low 10m, in range, fee tutup rugi < 6 jam
+```
+
+Sinyal yang dipakai: dump masih aktif, perubahan harga 15m & 1j, pantulan dari bin terendah 10 menit, tren volume (jual mereda / membesar), OOR bawah vs in range, smart wallet keluar, dan berapa jam fee (yield 24j) butuh untuk menutup rugi.
+
+**Mode log saja** — skor tidak mengubah keputusan close/hold apa pun. Tujuannya mengumpulkan bukti: setiap sampel dicatat di `rebound-log.json` (gitignored), lalu dicocokkan dengan hasil akhir posisi.
+
+```
+/rebound              (Telegram)
+node cli.js rebound   (VPS)
+```
+
+Laporan menunjukkan per kelompok skor (tinggi / sedang / rendah) berapa persen yang sempat kembali ke PnL ≥ 0, rata-rata PnL saat close, dan per sinyal. Tunggu ≥ 30 sampel yang sudah ada hasilnya sebelum menyimpulkan. Setting: `reboundMode` (`off` / `log`), `reboundMinLossPct`, `reboundSampleMin` (jeda antar sampel, menit) — bisa lewat `/setcfg`.
+
 ## Deploy di VPS (instalasi baru)
 
 Butuh Node.js 22+, git, dan PM2 (`npm i -g pm2`).

@@ -270,6 +270,10 @@ export const config = {
     rpcErrorThreshold:        u.rpcErrorThreshold        ?? 3,    // error 5xx/timeout dalam window -> pindah
     rpcErrorWindowSec:        u.rpcErrorWindowSec        ?? 30,
     rpcErrorCooldownSec:      u.rpcErrorCooldownSec      ?? 120,
+    // Meridian-OP: rebound score (modules/rebound-score.js) — "off" | "log". Log only: never changes exits.
+    reboundMode:            u.reboundMode            ?? "log",
+    reboundMinLossPct:      u.reboundMinLossPct      ?? 1,     // score/sample once PnL <= -X%
+    reboundSampleMin:       u.reboundSampleMin       ?? 5,     // min minutes between samples per position
     // Meridian-OP: Regime gate (modules/regime-runner.js) — "off" | "log" | "enforce".
     regimeGateMode:         u.regimeGateMode         ?? "log",
     regimeSol24hDropPct:    u.regimeSol24hDropPct    ?? -10,

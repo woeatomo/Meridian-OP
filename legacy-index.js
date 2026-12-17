@@ -50,6 +50,7 @@ import { REPO_ROOT, repoPath } from "./repo-root.js";
 import { isPaper, paperIsolationError, paperSummary } from "./modules/paper.js";
 import { pickCandidateNoLlm } from "./modules/no-llm-screener.js";
 import { handlePnlTelegram, PNL_HELP_LINES } from "./modules/pnl-telegram.js";
+import { scoreAndRecord, formatReasons, formatReboundReport } from "./modules/rebound-score.js";
 
 const entrypointPath = process.env.pm_exec_path || process.argv[1];
 const indexPath = fileURLToPath(import.meta.url);
@@ -305,6 +306,8 @@ export async function runManagementCycle({ silent = false } = {}) {
       recordPositionSnapshot(p.pool, p);
       return { ...p, recall: recallForPool(p.pool) };
     });
+    // Meridian-OP rebound score (log only — never changes the exit decision below).
+    for (const p of positionData) p.rebound = await scoreAndRecord(p, getTrackedPosition(p.position));
 
     // JS exit checks. Management is the slow cron backstop: raise peak immediately
     // (confirmTicks=1) and act on detected exits directly. Real-time 2-tick
@@ -358,6 +361,7 @@ export async function runManagementCycle({ silent = false } = {}) {
       const unclaimed = config.management.solMode ? `◎${p.unclaimed_fees_usd ?? "?"}` : `$${p.unclaimed_fees_usd ?? "?"}`;
       const statusLabel = act.action === "INSTRUCTION" ? "HOLD (instruction)" : act.action;
       let line = `**${p.pair}** | Age: ${p.age_minutes ?? "?"}m | Val: ${val} | Unclaimed: ${unclaimed} | PnL: ${p.pnl_pct ?? "?"}% | Yield: ${p.fee_per_tvl_24h ?? "?"}% | ${inRange} | ${statusLabel}`;
+      if (p.rebound) line += `\n↺ Rebound ${p.rebound.score}/100 (${p.rebound.label})${p.rebound.reasons.length ? `: ${formatReasons(p.rebound.reasons)}` : ""}`;
       if (p.instruction) line += `\nNote: "${p.instruction}"`;
       if (act.action === "CLOSE" && act.rule === "exit") line += `\n⚡ Trailing TP: ${act.reason}`;
       if (act.action === "CLOSE" && act.rule && act.rule !== "exit") line += `\nRule ${act.rule}: ${act.reason}`;
@@ -1423,6 +1427,7 @@ function formatHelpText() {
     "/deploy <n> — deploy candidate by cached index",
     "/briefing — morning briefing",
     ...PNL_HELP_LINES,
+    "/rebound — rebound score report (log mode)",
     "/guard — portfolio guard status (daily loss / kill switch)",
     "/regime — regime gate status + would-block vs normal deploy results",
     "/rpc — RPC endpoints status (active, cooling, errors)",
@@ -1563,6 +1568,11 @@ async function telegramHandler(msg) {
 
   if (text === "/rpc") {
     await sendMessage(formatRpcStatus()).catch(() => {});
+    return;
+  }
+
+  if (text === "/rebound") {
+    await sendMessage(formatReboundReport()).catch(() => {});
     return;
   }
 

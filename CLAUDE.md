@@ -477,6 +477,13 @@ Standalone process — `cd discord-listener && npm install && npm start`. Shares
   to an HTML text calendar when the renderer is missing. Display keys `pnlCalendar*` go through `update_config` but never
   write a `[SELF-TUNED]` lesson. Telegram helpers: `sendPhoto`, `editPhoto` (editMessageMedia), `downloadTelegramFile`
   (never logs the file URL — it contains the bot token).
+- **Rebound score** (branch `v-03`, `modules/rebound-score.js`, `reboundMode` off | log (default)): legacy management
+  cycle calls `scoreAndRecord(p, tracked)` per position after annotate — positions with `pnl_pct <= -reboundMinLossPct`
+  get `p.rebound = {score 0–100, label, reasons[], features}` from annotate fields + cached pool 5m candles + fee
+  breakeven hours, shown in the report line. Samples (throttled `reboundSampleMin`, keyed by lineage root) go to
+  `rebound-log.json` (gitignored); a later tick with PnL ≥ 0 marks them recovered. `buildReboundReport` joins with
+  `lessons.json performance` (position / lineage_root) → per score bucket + per signal. `cli.js rebound`, Telegram
+  `/rebound`. **Never feeds an exit decision** — calibrate first. `rebound*` and `regimeGateMode` are string keys in update_config.
 - Tests: `npm run test:op` (pure, no network).
 
 ## Known issues / tech debt (verified by reading the code)
