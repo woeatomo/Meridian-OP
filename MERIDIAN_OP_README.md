@@ -21,6 +21,14 @@ pernah dipanggil).
 | 11 | **Riwayat detektor dump tersimpan** di `dump-history.json` (tiap 30 dtk + saat shutdown); dipulihkan saat start (data > 45 mnt dibuang). Restart tidak lagi membuat bot "buta" dump. | `modules/dump-detector.js` |
 | 12 | **RPC failover multi-endpoint** — daftar RPC dari `RPC_URL` + `rpc-endpoints.json` (contoh: `rpc-endpoints.example.json`, dibaca ulang otomatis tanpa restart) + `RPC_URLS` + `FALLBACK_RPC_URL`. Semua request (kirim tx, pool, saldo, PnL, monitor wallet) memakai endpoint aktif. HTTP 429 → endpoint diistirahatkan 60 dtk dan langsung pindah; 3 error 5xx/timeout dalam 30 dtk → istirahat 120 dtk dan pindah; probe getSlot hemat (aktif tiap 15 dtk, cadangan tiap 60 dtk). Kembali ke `RPC_URL` setelah sehat 3x. Semua mati > 60 dtk → **safe mode** (deploy & reshape diblokir, close tetap dicoba). `node cli.js rpc` / `/rpc` untuk status. URL tidak pernah di-log. | `modules/rpc-health.js`, `standalone/rpc.js` |
 
+### Branch `op-v2-oor` — OOR kiri sadar kecepatan candle
+
+Sama persis dengan `op-v2`, hanya waktu tunggu OOR kiri (harga di bawah range = posisi penuh token) yang berubah:
+- **`oorLeftFastWaitMinutes` (10)** bila candle kencang: dump terkonfirmasi, bin turun ≥ `dumpBinDrop` (8) dalam 10 mnt,
+  atau harga ≤ −`dumpPriceDropPct` (5%) dalam 15 mnt. Status "kencang" dikunci sampai posisi kembali in range.
+- **`oorLeftWaitMinutes`** bila pelan — default kosong = ikut `outOfRangeWaitMinutes` (30), jadi perilaku lama tidak berubah.
+- Dicek tiap tick poller (3 dtk). `oorLeftFastWaitMinutes: 0` = mati (kembali ke perilaku `op-v2`).
+
 ### PnL yang dipakai aturan exit (`pnlBasis: "own_sol"`)
 
 Semua aturan (SL, Emergency SL, TP, trailing, partial TP, reshape) memakai **PnL sendiri dalam SOL**:

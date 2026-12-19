@@ -146,6 +146,12 @@ export const config = {
     autoSwapRetryDelayMs:  u.autoSwapRetryDelayMs  ?? 3000, // delay between auto-swap retries
     outOfRangeBinsToClose: u.outOfRangeBinsToClose ?? 10,
     outOfRangeWaitMinutes: u.outOfRangeWaitMinutes ?? 30,
+    // OOR kiri (harga di bawah range = posisi penuh token): oorLeftFastWaitMinutes (10) bila candle kencang
+    // (dump terkonfirmasi / bin turun >= dumpBinDrop dalam 10 mnt / harga <= -dumpPriceDropPct dalam 15 mnt;
+    // dikunci sampai kembali in range), selain itu oorLeftWaitMinutes (default = outOfRangeWaitMinutes).
+    // Dicek tiap tick poller (3 dtk), bukan per siklus manajemen. Isi oorLeftFastWaitMinutes = 0 untuk mematikan.
+    oorLeftWaitMinutes:     u.oorLeftWaitMinutes     ?? null,
+    oorLeftFastWaitMinutes: u.oorLeftFastWaitMinutes ?? 10,
     oorCooldownTriggerCount: u.oorCooldownTriggerCount ?? 3,
     oorCooldownHours:       u.oorCooldownHours       ?? 12,
     repeatDeployCooldownEnabled: u.repeatDeployCooldownEnabled ?? true,

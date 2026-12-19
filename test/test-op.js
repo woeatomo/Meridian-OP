@@ -647,5 +647,21 @@ console.log("\n[VW] volume watch (log mode)");
   check("volumeWatchMode defaults to log", V.volumeWatchSettings(config).mode === "log");
 }
 
+console.log("\n[OOR] OOR-left wait: fast candles 10m, slow = outOfRangeWaitMinutes");
+{
+  const { isFastMove, oorWaitMinutes } = await import("../state.js");
+  const c = { outOfRangeWaitMinutes: 30, oorLeftWaitMinutes: null, oorLeftFastWaitMinutes: 10, dumpBinDrop: 8, dumpPriceDropPct: 5 };
+  const left = (x = {}) => ({ active_bin: -75, lower_bin: -68, upper_bin: 0, ...x });
+  check("isFastMove: dump / bins / 15m price", isFastMove({ dump_confirmed: true }) && isFastMove({ bins_down_10m: 9 }, c)
+    && isFastMove({ price_change_15m_pct: -6 }, c) && !isFastMove({ bins_down_10m: 3, price_change_15m_pct: -2 }, c));
+  const slow = {}; check("OOR left, slow candles -> 30m", oorWaitMinutes(slow, left({ bins_down_10m: 2 }), c) === 30 && !slow.oor_fast);
+  const fast = {}; check("OOR left, fast candles -> 10m", oorWaitMinutes(fast, left({ bins_down_10m: 12 }), c) === 10 && fast.oor_fast === true);
+  check("fast status stays latched after the move calms", oorWaitMinutes(fast, left({ bins_down_10m: 0 }), c) === 10);
+  check("OOR unknown side keeps outOfRangeWaitMinutes", oorWaitMinutes({}, { active_bin: null, lower_bin: -68 }, c) === 30);
+  check("oorLeftFastWaitMinutes 0 disables", oorWaitMinutes({}, left({ bins_down_10m: 20 }), { ...c, oorLeftFastWaitMinutes: 0 }) === 30);
+  check("oorLeftWaitMinutes overrides the slow wait", oorWaitMinutes({}, left(), { ...c, oorLeftWaitMinutes: 20 }) === 20);
+  check("defaults: slow follows outOfRangeWaitMinutes, fast 10", config.management.oorLeftWaitMinutes == null && config.management.oorLeftFastWaitMinutes === 10);
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

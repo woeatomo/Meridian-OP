@@ -530,6 +530,33 @@ export function getStateSummary() {
 }
 
 /**
+ * Is the price moving fast right now? Dump-detector annotations on the row: dump_confirmed,
+ * bins_down_10m >= dumpBinDrop, price_change_15m_pct <= -dumpPriceDropPct. Pure.
+ */
+export function isFastMove(p, cfg = {}) {
+  if (p?.dump_confirmed === true) return true;
+  if (Number(p?.bins_down_10m ?? 0) >= Number(cfg.dumpBinDrop ?? 8)) return true;
+  const c = p?.price_change_15m_pct;
+  return c != null && Number.isFinite(Number(c)) && Number(c) <= -Number(cfg.dumpPriceDropPct ?? 5);
+}
+
+/**
+ * OOR wait limit (minutes) for a position that is out of range and not above it.
+ * OOR left + fast candles (latched in pos.oor_fast until back in range) -> oorLeftFastWaitMinutes;
+ * OOR left otherwise -> oorLeftWaitMinutes (default outOfRangeWaitMinutes); unknown side -> outOfRangeWaitMinutes.
+ * Mutates pos.oor_fast (+ pos._oor_fast_new on the first detection); the caller saves.
+ */
+export function oorWaitMinutes(pos, p, cfg = {}) {
+  const base = Number(cfg.outOfRangeWaitMinutes ?? 30);
+  const isOorLeft = p?.active_bin != null && p?.lower_bin != null && Number(p.active_bin) < Number(p.lower_bin);
+  if (!isOorLeft) return base;
+  const fastMin = Number(cfg.oorLeftFastWaitMinutes ?? 0);
+  if (fastMin > 0 && !pos.oor_fast && isFastMove(p, cfg)) { pos.oor_fast = true; pos._oor_fast_new = true; }
+  const slow = cfg.oorLeftWaitMinutes != null && Number.isFinite(Number(cfg.oorLeftWaitMinutes)) ? Number(cfg.oorLeftWaitMinutes) : base;
+  return pos.oor_fast && fastMin > 0 ? Math.min(fastMin, slow) : slow;
+}
+
+/**
  * Check all exit conditions for a position (trailing TP, stop loss, OOR, low yield).
  * Updates peak_pnl_pct, trailing_active, and OOR state.
  * @param {string} position_address
@@ -560,6 +587,7 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
     log("state", `Position ${position_address} marked out of range`);
   } else if (in_range === true && pos.out_of_range_since) {
     pos.out_of_range_since = null;
+    pos.oor_fast = false;
     changed = true;
     log("state", `Position ${position_address} back in range`);
   }
@@ -598,10 +626,12 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
   const isOorRight = active_bin != null && upper_bin != null && active_bin > upper_bin;
   if (pos.out_of_range_since && !isOorRight) {
     const minutesOOR = Math.floor((Date.now() - new Date(pos.out_of_range_since).getTime()) / 60000);
-    if (minutesOOR >= mgmtConfig.outOfRangeWaitMinutes) {
+    const waitLimit = oorWaitMinutes(pos, positionData, mgmtConfig);
+    if (pos._oor_fast_new) { delete pos._oor_fast_new; save(state); log("state", `Position ${position_address} OOR left with fast candles — wait ${waitLimit}m`); }
+    if (minutesOOR >= waitLimit) {
       return {
         action: "OUT_OF_RANGE",
-        reason: `Out of range for ${minutesOOR}m (limit: ${mgmtConfig.outOfRangeWaitMinutes}m)`,
+        reason: `Out of range${pos.oor_fast ? " (below range, fast candles)" : ""} for ${minutesOOR}m (limit: ${waitLimit}m)`,
       };
     }
   }
