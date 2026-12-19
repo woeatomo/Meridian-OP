@@ -771,10 +771,24 @@ switch (subcommand) {
   case "paper": {
     // Meridian-OP: paper wallet status / reset.  cli.js paper  |  cli.js paper --reset [--sol 2] [--usdc 100]
     const P = await import("./modules/paper.js");
+    const S = await import("./state.js");
     if (argv.includes("--reset")) {
       const num = (flag) => { const i = argv.indexOf(flag); return i >= 0 ? Number(argv[i + 1]) : undefined; };
+      // v-03: open paper positions vanish with the wallet — close them in state.json too, otherwise the
+      // next start refuses paper mode ("state.json has N open REAL position(s)").
+      const openPaper = Object.keys(P.loadPaper().positions || {});
       const s = P.resetPaper({ sol: num("--sol"), usdc: num("--usdc") });
-      console.log(`Paper wallet reset: ${s.sol} SOL + ${s.usdc} USDC (open paper positions cleared).`);
+      for (const addr of openPaper) S.recordClose(addr, "paper wallet reset");
+      console.log(`Paper wallet reset: ${s.sol} SOL + ${s.usdc} USDC (${openPaper.length} open paper position(s) cleared).`);
+      break;
+    }
+    if (argv.includes("--clear-state")) {
+      // v-03: paper folder only. Marks every open position in state.json closed — for paper positions
+      // left behind by an older --reset. Refuses outside paper mode so a live bot is never touched.
+      if (!P.isPaper()) { console.log("Refused: paper trading is OFF in this folder (set paperTrading: true). Live state is never cleared."); break; }
+      const open = S.getTrackedPositions(true);
+      for (const pos of open) S.recordClose(pos.position, "cleared from paper folder (paper --clear-state)");
+      console.log(`Cleared ${open.length} open position(s) from state.json: ${open.map((p) => p.pool_name || String(p.position).slice(0, 8)).join(", ") || "-"}`);
       break;
     }
     const { priceBalances } = await import("./standalone/balances.js");

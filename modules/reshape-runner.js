@@ -20,6 +20,9 @@ const dryRunAt = new Map(); // DRY_RUN or failed attempt: lineage unchanged, so 
 export async function maybeReshape(p, { hasExitSignal = false, executeTool, now = Date.now(), getCandles = fetchPoolCandles } = {}) {
   const cfg = config.management;
   if (cfg.reshapeEnabled !== true || !p?.position || inflight.has(p.position)) return null;
+  // v-03: paper positions only exist in paper-wallet.json — reshape would hit the chain and fail
+  // ("Position account not found"). Paper does not simulate reshape, so skip it quietly.
+  if (p.paper === true) return null;
   const tracked = getTrackedPosition(p.position);
   if (!tracked || tracked.closed) return null;
   const lastDry = dryRunAt.get(p.position);
