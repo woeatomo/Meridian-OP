@@ -7,6 +7,7 @@
 
 import { config } from "../config.js";
 import { fetchPoolCandles, redCandleSignal } from "./dump-detector.js";
+import { volumeRatio } from "./shape-selector.js";
 
 const pct = (from, to) => (from > 0 && Number.isFinite(to) ? Math.round(((to - from) / from) * 10000) / 100 : null);
 
@@ -27,12 +28,13 @@ export function priceChangeFromCandles(candles, minutes, candleMin = 5) {
  * Returns { block: boolean, reason: string|null, price_change_1h_pct, price_change_15m_pct, red_candles }.
  */
 export function assessEntry(candles, cfg = {}) {
-  const out = { block: false, reason: null, price_change_1h_pct: null, price_change_15m_pct: null, red_candles: false };
+  const out = { block: false, reason: null, price_change_1h_pct: null, price_change_15m_pct: null, red_candles: false, volume_ratio: null };
   if (cfg.entryFilterEnabled === false) return out;
   if (!Array.isArray(candles) || candles.length < 4) return out; // fail-open: no data
   out.price_change_1h_pct = priceChangeFromCandles(candles, 60);
   out.price_change_15m_pct = priceChangeFromCandles(candles, 15);
   out.red_candles = redCandleSignal(candles, { count: cfg.dumpRedCandles ?? 3, volumeMult: cfg.dumpVolumeMult ?? 2 });
+  out.volume_ratio = volumeRatio(candles); // v-03 shape selector input
 
   const maxDrop1h = Number(cfg.entryMaxDrop1hPct ?? 10);
   if (maxDrop1h > 0 && out.price_change_1h_pct != null && out.price_change_1h_pct <= -maxDrop1h) {

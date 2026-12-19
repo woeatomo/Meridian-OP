@@ -45,7 +45,8 @@ export function getDeterministicCloseRule(position, managementConfig) {
     return { action: "CLOSE", rule: 1, reason: "stop loss" };
   }
   // Meridian-OP v-03 Rule 7: range exit. Lihat rangeConsumedPct().
-  const rangeLimit = Number(managementConfig.rangeExitConsumedPct ?? 0);
+  const isSpot = String(tracked?.strategy || "").toLowerCase() === "spot";
+  const rangeLimit = Number(isSpot ? (managementConfig.rangeExitConsumedPctSpot ?? managementConfig.rangeExitConsumedPct ?? 0) : (managementConfig.rangeExitConsumedPct ?? 0));
   if (rangeLimit > 0 && !pnlSuspect) {
     const consumed = rangeConsumedPct(position, tracked);
     const maxPnl = Number(managementConfig.rangeExitMaxPnlPct ?? 0);

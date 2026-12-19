@@ -325,6 +325,23 @@ export function setTriggerWallets(position_address, triggers) {
   return pos.trigger_wallets.length > 0;
 }
 
+/** v-03 shape selector: remember which shape was chosen/deployed and why (cli.js shapes). */
+export function setPositionShape(position_address, shape) {
+  const state = load();
+  const pos = state.positions[position_address];
+  if (!pos || !shape) return false;
+  pos.shape = {
+    chosen: shape.chosen === "spot" ? "spot" : "bid_ask",
+    deployed: String(shape.deployed || pos.strategy || "bid_ask").slice(0, 20),
+    mode: String(shape.mode || "auto").slice(0, 10),
+    reason: sanitizeStoredText(shape.reason, 200),
+    inputs: shape.inputs ?? null,
+    at: shape.at ?? new Date().toISOString(),
+  };
+  save(state);
+  return true;
+}
+
 /** Meridian-OP regime gate (log-only): remember that a position was opened in a "bad" regime. */
 export function setPositionRegimeFlag(position_address, flag) {
   const state = load();
@@ -457,6 +474,17 @@ export function confirmPeak(position_address, candidatePnlPct, confirmTicks = 2)
  * Returns { fire, action, count }.
  */
 /**
+ * v-03: is the price moving fast right now? Uses the dump-detector annotations on the row:
+ * dump_confirmed, bins_down_10m >= dumpBinDrop, price_change_15m_pct <= -dumpPriceDropPct. Pure.
+ */
+export function isFastMove(p, cfg = {}) {
+  if (p?.dump_confirmed === true) return true;
+  if (Number(p?.bins_down_10m ?? 0) >= Number(cfg.dumpBinDrop ?? 8)) return true;
+  const c = p?.price_change_15m_pct;
+  return c != null && Number.isFinite(Number(c)) && Number(c) <= -Number(cfg.dumpPriceDropPct ?? 5);
+}
+
+/**
  * Meridian-OP v-03. Exit rugi (SL, Emergency SL, range stop, dump cepat, OOR kiri) digabung jadi satu
  * kunci "LOSS_EXIT" supaya streak konfirmasi tidak reset saat sinyalnya berganti (mis. RULE_0 -> STOP_LOSS),
  * dan cukup `lossExitConfirmTicks` tick (default 1). Sinyal lain (TP, trailing, partial) tidak berubah.
@@ -588,6 +616,7 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
     log("state", `Position ${position_address} marked out of range`);
   } else if (in_range === true && pos.out_of_range_since) {
     pos.out_of_range_since = null;
+    pos.oor_fast = false;
     changed = true;
     log("state", `Position ${position_address} back in range`);
   }
@@ -629,11 +658,19 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
     // v-03: OOR kiri yang pasti (harga di bawah range = posisi penuh token yang sedang turun)
     // pakai batas sendiri yang jauh lebih pendek; arah tak diketahui tetap pakai batas lama.
     const isOorLeft = active_bin != null && positionData.lower_bin != null && active_bin < positionData.lower_bin;
-    const waitLimit = isOorLeft ? (mgmtConfig.oorLeftWaitMinutes ?? mgmtConfig.outOfRangeWaitMinutes) : mgmtConfig.outOfRangeWaitMinutes;
+    // Candle kencang selama OOR kiri -> kunci status "fast" sampai posisi kembali in range.
+    if (isOorLeft && !pos.oor_fast && isFastMove(positionData, mgmtConfig)) {
+      pos.oor_fast = true;
+      save(state);
+      log("state", `Position ${position_address} OOR left with fast candles — wait ${mgmtConfig.oorLeftFastWaitMinutes ?? 10}m`);
+    }
+    const waitLimit = !isOorLeft ? mgmtConfig.outOfRangeWaitMinutes
+      : pos.oor_fast ? (mgmtConfig.oorLeftFastWaitMinutes ?? 10)
+      : (mgmtConfig.oorLeftWaitMinutes ?? mgmtConfig.outOfRangeWaitMinutes);
     if (minutesOOR >= waitLimit) {
       return {
         action: "OUT_OF_RANGE",
-        reason: `Out of range${isOorLeft ? " (below range)" : ""} for ${minutesOOR}m (limit: ${waitLimit}m)`,
+        reason: `Out of range${isOorLeft ? ` (below range${pos.oor_fast ? ", fast candles" : ""})` : ""} for ${minutesOOR}m (limit: ${waitLimit}m)`,
       };
     }
   }

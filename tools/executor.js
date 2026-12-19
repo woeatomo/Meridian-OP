@@ -1,4 +1,5 @@
 import { checkEntry } from "../modules/entry-filter.js";
+import { shapeSettings, chooseShape, applyShape } from "../modules/shape-selector.js";
 import { enabledQuote, allowedQuotes, computeDeployAmountUsdc, quoteByMint } from "../modules/quote.js";
 import { discoverPools, getPoolDetail, getTopCandidates } from "./screening.js";
 import {
@@ -18,7 +19,7 @@ import { invalidateBalances } from "../standalone/balances.js";
 import { getWalletBalances, swapToken } from "./wallet.js";
 import { studyTopLPers } from "./study.js";
 import { addLesson, clearAllLessons, clearPerformance, removeLessonsByKeyword, getPerformanceHistory, pinLesson, unpinLesson, listLessons } from "../lessons.js";
-import { setPositionInstruction, addPendingSwap, clearPendingSwap, getPendingSwaps, setPositionRegimeFlag, getTrackedPosition, setPartialTpState } from "../state.js";
+import { setPositionInstruction, addPendingSwap, clearPendingSwap, getPendingSwaps, setPositionRegimeFlag, setPositionShape, getTrackedPosition, setPartialTpState } from "../state.js";
 
 import { getPoolMemory, addPoolNote } from "../pool-memory.js";
 import { addStrategy, listStrategies, getStrategy, setActiveStrategy, removeStrategy } from "../strategy-library.js";
@@ -187,7 +188,10 @@ async function validateDeployPoolThresholds(args) {
   };
 
   const quoteMint = detail?.token_y?.address || detail?.quote_token_address || null;
-  return { pass: true, entryMarketData, quoteMint };
+  // v-03 shape selector inputs
+  const createdAt = numberOrNull(detail?.token_x?.created_at ?? detail?.base_token_created_at);
+  const shapeInputs = { volatility, created_at: createdAt };
+  return { pass: true, entryMarketData, quoteMint, shapeInputs };
 }
 
 // Registered by index.js so update_config can restart cron jobs when intervals change
@@ -261,6 +265,7 @@ function normalizeConfigValue(key, value) {
     "pnlCalendarTitle",
     "regimeGateMode",
     "reboundMode",
+    "shapeSelectorMode",
   ]);
   if (value === null) return null;
   if (booleanKeys.has(key)) return coerceBoolean(value, key);
@@ -425,6 +430,15 @@ const toolMap = {
       outOfRangeBinsToClose: ["management", "outOfRangeBinsToClose"],
       outOfRangeWaitMinutes: ["management", "outOfRangeWaitMinutes"],
       oorLeftWaitMinutes: ["management", "oorLeftWaitMinutes"],
+      oorLeftFastWaitMinutes: ["management", "oorLeftFastWaitMinutes"],
+      rangeExitConsumedPctSpot: ["management", "rangeExitConsumedPctSpot"],
+      shapeSelectorMode: ["management", "shapeSelectorMode"],
+      shapeSpotMinAgeHours: ["management", "shapeSpotMinAgeHours"],
+      shapeSpotMaxVolatility: ["management", "shapeSpotMaxVolatility"],
+      shapeSpotMax1hMovePct: ["management", "shapeSpotMax1hMovePct"],
+      shapeSpotMax15mMovePct: ["management", "shapeSpotMax15mMovePct"],
+      shapeSpotMinVolumeRatio: ["management", "shapeSpotMinVolumeRatio"],
+      shapeSpotBinsBelow: ["management", "shapeSpotBinsBelow"],
       rangeExitConsumedPct: ["management", "rangeExitConsumedPct"],
       rangeExitMaxPnlPct: ["management", "rangeExitMaxPnlPct"],
       fastDumpBins: ["management", "fastDumpBins"],
@@ -920,6 +934,7 @@ async function executeToolUnlocked(name, args) {
         notifySwap({ inputSymbol: args.input_mint?.slice(0, 8), outputSymbol: args.output_mint === "So11111111111111111111111111111111111111112" || args.output_mint === "SOL" ? "SOL" : args.output_mint?.slice(0, 8), amountIn: result.amount_in, amountOut: result.amount_out, tx: result.tx }).catch(() => {});
       } else if (name === "deploy_position") {
         if (args._regime_flag && result.position) setPositionRegimeFlag(result.position, args._regime_flag);
+        if (args._shape && result.position) setPositionShape(result.position, args._shape);
         notifyDeploy({ pair: result.pool_name || args.pool_name || args.pool_address?.slice(0, 8), amountSol: args.amount_y ?? args.amount_sol ?? 0, quote: result.quote || args.quote_symbol || "SOL", position: result.position, tx: result.txs?.[0] ?? result.tx, priceRange: result.price_range, rangeCoverage: result.range_coverage, binStep: result.bin_step, baseFee: result.base_fee }).catch(() => {});
       } else if (name === "close_position") {
         notifyClose({ pair: result.pool_name || args.position_address?.slice(0, 8), pnlUsd: result.pnl_usd ?? 0, pnlPct: result.pnl_pct ?? 0, reason: args.reason }).catch(() => {});
@@ -1008,6 +1023,25 @@ async function runSafetyChecks(name, args) {
       const poolThresholds = await validateDeployPoolThresholds(args);
       if (!poolThresholds.pass) return poolThresholds;
       if (poolThresholds.entryMarketData) Object.assign(args, poolThresholds.entryMarketData);
+      // v-03 shape selector: spot for calm, established tokens; bid_ask otherwise (modules/shape-selector.js).
+      try {
+        const shapeCfg = shapeSettings();
+        if (shapeCfg.mode !== "off") {
+          const si = poolThresholds.shapeInputs || {};
+          const created = Number(si.created_at);
+          const createdMs = Number.isFinite(created) && created > 0 ? (created < 1e12 ? created * 1000 : created) : null;
+          const decision = chooseShape({
+            volatility: si.volatility,
+            tokenAgeHours: createdMs ? (Date.now() - createdMs) / 3_600_000 : null,
+            change1hPct: entry.price_change_1h_pct, change15mPct: entry.price_change_15m_pct,
+            volumeRatio: entry.volume_ratio, redCandles: entry.red_candles,
+          }, shapeCfg);
+          const applied = applyShape(args, decision, shapeCfg);
+          if (applied) log("shape", `${args.pool_name || args.pool_address?.slice(0, 8)}: ${applied.chosen}${applied.mode === "auto" ? "" : ` (log only, deploying ${applied.deployed})`} — ${applied.reason}`);
+        }
+      } catch (e) {
+        log("shape_warn", `Shape selector failed (using default strategy): ${e.message}`);
+      }
 
       // Meridian-OP quote: SOL (classic) or USDC (token-USDC, one-sided USDC). For USDC the size is
       // decided here from the USDC balance — any amount the LLM passed is in SOL terms and ignored.

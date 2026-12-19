@@ -196,7 +196,21 @@ export const config = {
     // TP / trailing / partial tetap pakai pnlConfirmTicks.
     lossExitConfirmTicks:  u.lossExitConfirmTicks  ?? 1,
     // Meridian-OP v-03: OOR kiri (posisi penuh token) ditutup setelah N menit (dulu ikut outOfRangeWaitMinutes 30).
-    oorLeftWaitMinutes:    u.oorLeftWaitMinutes    ?? 3,
+    // OOR kiri (posisi penuh token): tunggu oorLeftWaitMinutes (30) kalau harga turun pelan, oorLeftFastWaitMinutes (10)
+    // kalau candle bergerak kencang (dump terkonfirmasi / bin turun >= dumpBinDrop dalam 10 mnt / harga <= -dumpPriceDropPct
+    // dalam 15 mnt). Status "kencang" dikunci sampai posisi kembali in range. Dicek tiap tick poller (3 dtk), bukan per 10 mnt.
+    oorLeftWaitMinutes:    u.oorLeftWaitMinutes    ?? 30,
+    oorLeftFastWaitMinutes: u.oorLeftFastWaitMinutes ?? 10,
+    // v-03: range stop khusus posisi spot (PnL spot turun lebih cepat: 50% range ≈ −7,7%).
+    rangeExitConsumedPctSpot: u.rangeExitConsumedPctSpot ?? 45,
+    // v-03: shape selector (modules/shape-selector.js) — "off" | "log" | "auto".
+    shapeSelectorMode:      u.shapeSelectorMode      ?? "auto",
+    shapeSpotMinAgeHours:   u.shapeSpotMinAgeHours   ?? 24,
+    shapeSpotMaxVolatility: u.shapeSpotMaxVolatility ?? 2.5,
+    shapeSpotMax1hMovePct:  u.shapeSpotMax1hMovePct  ?? 5,
+    shapeSpotMax15mMovePct: u.shapeSpotMax15mMovePct ?? 3,
+    shapeSpotMinVolumeRatio: u.shapeSpotMinVolumeRatio ?? 0.7,
+    shapeSpotBinsBelow:     u.shapeSpotBinsBelow     ?? 35,
     // Meridian-OP v-03: cooldown pool + token setelah SATU exit rugi (SL/emergency/range/dump cepat). 0 = mati.
     lossCloseCooldownHours: u.lossCloseCooldownHours ?? 24,
     takeProfitPct:         u.takeProfitPct         ?? u.takeProfitFeePct ?? 5,

@@ -105,9 +105,21 @@ konfirmasi 2 tick, rugi tembus −19/−20%.
 | `rangeExitConsumedPct` | 70 | **Rule 7 range stop** — tutup bila harga sudah melewati ≥ X% range (dari bin deploy ke bawah) dan PnL ≤ `rangeExitMaxPnlPct` (0). 0 = mati. |
 | `fastDumpBins` / `fastDumpWindowSec` / `fastDumpMinPnlPct` | 8 / 60 / −1 | **Rule 8 dump cepat** — bin turun ≥ N dalam M detik dan PnL ≤ −1% → tutup tanpa menunggu `dump_confirmed` (jendela 10–15 mnt). 0 = mati. |
 | `lossExitConfirmTicks` | 1 | SL, Emergency SL, Rule 7/8 dan OOR kiri cukup 1 tick dan berbagi satu kunci `LOSS_EXIT` (streak tidak reset saat sinyal berganti). TP/trailing/partial tetap `pnlConfirmTicks`. Poller memproses posisi paling rugi dulu. |
-| `oorLeftWaitMinutes` | 3 | OOR kiri (posisi penuh token) ditutup setelah 3 mnt (dulu ikut `outOfRangeWaitMinutes` 30). |
+| `oorLeftWaitMinutes` / `oorLeftFastWaitMinutes` | 30 / 10 | OOR kiri (posisi penuh token): 10 mnt kalau candle kencang (dump terkonfirmasi, bin turun ≥ `dumpBinDrop` dalam 10 mnt, atau harga ≤ −`dumpPriceDropPct` dalam 15 mnt — status dikunci sampai kembali in range), 30 mnt kalau pelan. Dicek tiap tick poller (3 dtk), bukan per siklus manajemen 10 mnt. Catatan: range stop (Rule 7) biasanya menutup posisi rugi sebelum OOR kiri; waktu tunggu OOR kiri berlaku penuh bila range stop dimatikan atau PnL masih > `rangeExitMaxPnlPct`. |
 | `lossCloseCooldownHours` | 24 | Pool + token cooldown setelah **satu** exit rugi (dulu hanya setelah 2× Emergency SL). |
 | `paperFeeModel` / `paperFeeActiveBins` | `"active"` / 5 | Paper: fee hanya untuk likuiditas dalam ±5 bin dari active bin, dengan rate fee/active TVL. Model lama (`"position"`) membebankan fee/TVL pool ke seluruh nilai posisi — terlalu optimis untuk bid-ask. Kalau rate active TVL tidak tersedia, otomatis pakai model lama. |
+
+#### Shape selector (spot vs bid-ask per token)
+
+`shapeSelectorMode` `"auto"` (default di v-03) | `"log"` (catat saja, deploy default) | `"off"`. Dicek di
+`runSafetyChecks(deploy_position)` dari data yang sudah diambil (volatilitas pool, umur token, candle 5m):
+**spot** hanya bila SEMUA lolos — umur token ≥ `shapeSpotMinAgeHours` (24), volatilitas ≤ `shapeSpotMaxVolatility` (2,5),
+|harga 1 jam| ≤ `shapeSpotMax1hMovePct` (5%), |15 mnt| ≤ `shapeSpotMax15mMovePct` (3%), volume 1 jam terakhir ≥
+`shapeSpotMinVolumeRatio` (0,7×) dari 3 jam sebelumnya, tidak ada candle merah beruntun. Data kurang → bid-ask.
+Spot pakai range lebih sempit `shapeSpotBinsBelow` (35) dan range stop `rangeExitConsumedPctSpot` (45%) karena PnL spot
+turun lebih cepat (69 bin: 50% range ≈ −7,7% vs bid-ask −2,7%). Strategy eksplisit selain default tidak ditimpa.
+Keputusan + alasan disimpan di `state.json positions[addr].shape`; `node cli.js shapes` membandingkan hasil spot vs bid-ask.
+Ambang-ambang ini tebakan awal — kalibrasi dari data paper.
 
 Catatan: hasil paper setelah update ini **tidak bisa dibandingkan langsung** dengan paper sebelumnya karena model fee berubah
 (fee paper akan jauh lebih kecil, tapi lebih dekat ke live). Reset paper (`paper-wallet.json`) sebelum tes baru.

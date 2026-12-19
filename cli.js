@@ -768,6 +768,16 @@ switch (subcommand) {
   }
 
   // ── guard (Meridian-OP portfolio guard) ───────────────────────
+  case "shapes": {
+    // v-03: spot vs bid_ask closes (shape selector).  cli.js shapes [--paper|--live]
+    const SH = await import("./modules/shape-selector.js");
+    const P = await import("./modules/paper.js");
+    const paper = argv.includes("--live") ? false : argv.includes("--paper") ? true : P.isPaper();
+    console.log(`Shape selector: ${SH.shapeSettings().mode} — ${paper ? "paper" : "live"} closes`);
+    console.log(SH.formatShapeReport(SH.buildShapeReport({ paper })));
+    break;
+  }
+
   case "paper": {
     // Meridian-OP: paper wallet status / reset.  cli.js paper  |  cli.js paper --reset [--sol 2] [--usdc 100]
     const P = await import("./modules/paper.js");

@@ -870,7 +870,35 @@ console.log("\n[V3] v-03 exit fixes — range stop, fast dump, loss confirm, pap
   tickPosition(pFallback, 0, 0.001, { paper: { feeModel: "active" } }, T0 + 10 * MIN, null);
   check("active model falls back to the old one when the active rate is unknown", Math.abs(pFallback.fees_unclaimed - pOld.fees_unclaimed) < 1e-12);
   check("v-03 defaults", config.management.rangeExitConsumedPct === 70 && config.management.lossExitConfirmTicks === 1
-    && config.management.oorLeftWaitMinutes === 3 && config.management.lossCloseCooldownHours === 24 && config.paper.feeModel === "active");
+    && config.management.oorLeftWaitMinutes === 30 && config.management.lossCloseCooldownHours === 24 && config.paper.feeModel === "active");
+}
+
+console.log("\n[V3b] shape selector + OOR-left fast/slow");
+{
+  const SH = await import("../modules/shape-selector.js");
+  const { isFastMove } = await import("../state.js");
+  const st = SH.shapeSettings({ management: { shapeSelectorMode: "auto" }, strategy: { strategy: "bid_ask" } });
+  const calm = { volatility: 1.5, tokenAgeHours: 72, change1hPct: 2, change15mPct: -1, volumeRatio: 1.1, redCandles: false };
+  check("calm established token -> spot", SH.chooseShape(calm, st).strategy === "spot");
+  check("young token -> bid_ask", SH.chooseShape({ ...calm, tokenAgeHours: 6 }, st).strategy === "bid_ask");
+  check("high volatility -> bid_ask", SH.chooseShape({ ...calm, volatility: 4 }, st).strategy === "bid_ask");
+  check("trending 1h -> bid_ask", SH.chooseShape({ ...calm, change1hPct: -8 }, st).strategy === "bid_ask");
+  check("volume fading -> bid_ask", SH.chooseShape({ ...calm, volumeRatio: 0.4 }, st).strategy === "bid_ask");
+  const unk = SH.chooseShape({ ...calm, volumeRatio: null }, st);
+  check("missing data -> bid_ask with reason", unk.strategy === "bid_ask" && /volume\?/.test(unk.reason), unk.reason);
+  const a1 = {}; SH.applyShape(a1, SH.chooseShape(calm, st), st);
+  check("auto: spot applied with tighter range", a1.strategy === "spot" && a1.bins_below === 35 && a1._shape.deployed === "spot");
+  const a2 = { strategy: "curve" }; SH.applyShape(a2, SH.chooseShape(calm, st), st);
+  check("explicit non-default strategy is kept", a2.strategy === "curve" && a2._shape.deployed === "curve");
+  const a3 = {}; SH.applyShape(a3, SH.chooseShape(calm, st), { ...st, mode: "log" });
+  check("log mode records but deploys the default", a3.strategy === undefined && a3._shape.chosen === "spot" && a3._shape.deployed === "bid_ask");
+  check("off mode does nothing", SH.applyShape({}, SH.chooseShape(calm, st), { ...st, mode: "off" }) === null);
+  const cs = (vols) => vols.map((v) => ({ open: 1, close: 1, volume: v }));
+  check("volumeRatio: last hour vs 3h before", SH.volumeRatio(cs([...Array(36).fill(100), ...Array(12).fill(50)])) === 0.5 && SH.volumeRatio(cs([1, 2])) === null);
+  check("isFastMove: dump / bins / 15m price", isFastMove({ dump_confirmed: true }) && isFastMove({ bins_down_10m: 9 }, { dumpBinDrop: 8 })
+    && isFastMove({ price_change_15m_pct: -6 }, { dumpPriceDropPct: 5 }) && !isFastMove({ bins_down_10m: 3, price_change_15m_pct: -2 }, { dumpBinDrop: 8, dumpPriceDropPct: 5 }));
+  check("v-03b defaults", config.management.oorLeftWaitMinutes === 30 && config.management.oorLeftFastWaitMinutes === 10
+    && config.management.rangeExitConsumedPctSpot === 45 && config.management.shapeSelectorMode === "auto");
 }
 
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
