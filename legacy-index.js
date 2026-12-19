@@ -35,7 +35,7 @@ import {
   notifyAlert,
 } from "./telegram.js";
 import { generateBriefing } from "./briefing.js";
-import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal } from "./state.js";
+import { getLastBriefingDate, setLastBriefingDate, getTrackedPosition, getTrackedPositions, setPositionInstruction, updatePnlAndCheckExits, confirmPeak, registerExitSignal, exitConfirmPolicy, lossFirstOrder } from "./state.js";
 import { getActiveStrategy } from "./strategy-library.js";
 import { recordPositionSnapshot, recallForPool, addPoolNote } from "./pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "./exit-rules.js";
@@ -896,7 +896,8 @@ Summarize the current portfolio health, total fees earned, and performance of al
         }).catch((e) => { log("cron_warn", `Portfolio guard failed: ${e.message}`); return null; });
       } finally { _managementBusy = false; }
       if (guard?.closed?.length) return;
-      for (const p of result.positions) {
+      // v-03: posisi paling rugi diproses dulu (satu aksi per tick).
+      for (const p of lossFirstOrder(result.positions)) {
         confirmPeak(p.position, p.pnl_pct, confirmTicks);
 
         // Detect an exit signal this tick (rule-based exits, then deterministic close rules).
@@ -910,7 +911,9 @@ Summarize the current portfolio health, total fees earned, and performance of al
         if (partial) { signal = partial.signal; reason = partial.reason; }
 
         // Require N consecutive confirming ticks before acting.
-        const { fire } = registerExitSignal(p.position, signal, confirmTicks);
+        // v-03: exit rugi = satu kunci LOSS_EXIT + lossExitConfirmTicks (default 1).
+        const policy = exitConfirmPolicy(signal, confirmTicks, config.management);
+        const { fire } = registerExitSignal(p.position, policy.key, policy.ticks);
         if (!signal) {
           // Meridian-OP: no exit pending — slow downtrend may warrant a reshape.
           _managementBusy = true;
@@ -936,7 +939,7 @@ Summarize the current portfolio health, total fees earned, and performance of al
           break; // one action per tick
         }
 
-        log("state", `[PnL poll] ${signal} confirmed (${confirmTicks} ticks): ${p.pair} — ${reason} — closing directly`);
+        log("state", `[PnL poll] ${signal} confirmed (${policy.ticks} ticks): ${p.pair} — ${reason} — closing directly`);
         if (/emergency/i.test(reason || "")) notifyAlert("EMERGENCY_SL", `${p.pair}: ${reason} — PnL ${p.pnl_pct}% | signals ${JSON.stringify(p.dump_signals ?? {})}`).catch(() => {});
         // Hold the management lock so the cron cycle can't double-act on this position.
         _managementBusy = true;

@@ -31,6 +31,8 @@ function paperCfg(cfg = config) {
     txFeeSol: Number(p.txFeeSol ?? 0.0002),
     swapCostPct: Number(p.swapCostPct ?? 0.5),
     feeMultiplier: Number(p.feeMultiplier ?? 1),
+    feeModel: String(p.feeModel ?? "active"),
+    feeActiveBins: Math.max(0, Number(p.feeActiveBins ?? 5)),
   };
 }
 
@@ -71,6 +73,36 @@ export function feeRatePerMinFromPool(d, tfMinutes = 60) {
   const ratioPct = Number(d.fee_active_tvl_ratio);
   if (Number.isFinite(ratioPct) && ratioPct >= 0) return ratioPct / 100 / tfMinutes;
   return null;
+}
+
+/**
+ * v-03: per-minute fee rate relative to the pool's ACTIVE TVL (liquidity around the active bin).
+ * `fee_active_tvl_ratio` (percent over the timeframe) first, else fee / active_tvl. null if unknown.
+ */
+export function feeActiveRatePerMinFromPool(d, tfMinutes = 60) {
+  if (!d) return null;
+  const ratioPct = Number(d.fee_active_tvl_ratio);
+  if (d.fee_active_tvl_ratio != null && Number.isFinite(ratioPct) && ratioPct >= 0) return ratioPct / 100 / tfMinutes;
+  const fee = Number(d.fee ?? d.fees ?? d.fee_usd ?? d.fees_usd);
+  const activeTvl = Number(d.active_tvl);
+  if (Number.isFinite(fee) && fee >= 0 && activeTvl > 0) return fee / activeTvl / tfMinutes;
+  return null;
+}
+
+/**
+ * v-03: value (quote units) of the position's liquidity in bins within ±`window` of the active bin —
+ * the only liquidity that actually earns swap fees. Bid-ask keeps most of its SOL far below the
+ * price, so charging the pool-average fee rate on the WHOLE position overstates paper fees. Pure.
+ */
+export function valueNearActive({ minBin, weights }, activeBin, binStep, window = 5) {
+  const s = Number(binStep) / 10000;
+  let v = 0;
+  weights.forEach((y, i) => {
+    const bin = minBin + i;
+    if (Math.abs(bin - activeBin) > window) return;
+    v += bin < activeBin ? y : y * Math.pow(1 + s, activeBin - bin);
+  });
+  return v;
 }
 
 export function distributeQuote(amount, minBin, maxBin, strategy = "bid_ask") {
@@ -147,12 +179,19 @@ export function paperOpen({ position: positionAddress = null, pool, pool_name, b
  * Advance one paper position to `activeBin` (accruing estimated fees since the last tick) and
  * return its snapshot in quote units. feeRatePerMin = pool fees / TVL per minute (fraction).
  */
-export function tickPosition(p, activeBin, feeRatePerMin, cfg = config, now = Date.now()) {
+export function tickPosition(p, activeBin, feeRatePerMin, cfg = config, now = Date.now(), activeFeeRatePerMin = null) {
   const c = paperCfg(cfg);
   const inRange = activeBin >= p.min_bin && activeBin <= p.max_bin;
   const v = positionValue({ minBin: p.min_bin, weights: p.weights }, activeBin, p.bin_step);
   const dtMin = Math.min(MAX_FEE_GAP_MIN, Math.max(0, (now - new Date(p.last_fee_at).getTime()) / 60000));
-  if (inRange && Number.isFinite(feeRatePerMin) && feeRatePerMin > 0) p.fees_unclaimed += v.value * feeRatePerMin * dtMin * c.feeMultiplier;
+  if (inRange) {
+    // v-03 "active" model: only liquidity near the active bin earns, at the pool's fee/active-TVL rate.
+    // Falls back to the old whole-position model when the active rate is unknown or feeModel = "position".
+    const useActive = c.feeModel === "active" && Number.isFinite(activeFeeRatePerMin) && activeFeeRatePerMin >= 0;
+    const rate = useActive ? activeFeeRatePerMin : feeRatePerMin;
+    const earning = useActive ? valueNearActive({ minBin: p.min_bin, weights: p.weights }, activeBin, p.bin_step, c.feeActiveBins) : v.value;
+    if (Number.isFinite(rate) && rate > 0) p.fees_unclaimed += earning * rate * dtMin * c.feeMultiplier;
+  }
   p.last_fee_at = new Date(now).toISOString();
   p.last_active_bin = activeBin;
   const pnl = v.value + (p.withdrawn || 0) + p.fees_unclaimed + p.fees_claimed - p.deposit;
@@ -179,7 +218,9 @@ export async function paperPositionRows(deps, cfg = config) {
     try { active = await deps.getActiveBinId(p.pool); } catch { /* keep last known bin */ }
     let rate = null;
     try { rate = await deps.getFeeRatePerMin(p.pool); } catch { /* no fees this tick */ }
-    const t = tickPosition(p, active, rate, cfg);
+    let activeRate = null;
+    try { activeRate = deps.getActiveFeeRatePerMin ? await deps.getActiveFeeRatePerMin(p.pool) : null; } catch { /* old model */ }
+    const t = tickPosition(p, active, rate, cfg, Date.now(), activeRate);
     const val = toUsdSol(t.value, p.quote, deps.solPrice);
     const pnl = toUsdSol(t.pnl, p.quote, deps.solPrice);
     const feesAll = toUsdSol(p.fees_unclaimed + p.fees_claimed, p.quote, deps.solPrice);

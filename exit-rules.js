@@ -32,8 +32,26 @@ export function getDeterministicCloseRule(position, managementConfig) {
       && position.dump_confirmed === true) {
     return { action: "CLOSE", rule: 0, reason: "emergency stop loss (dump confirmed)" };
   }
+  // Meridian-OP v-03 Rule 8: dump cepat — bin turun tajam dalam hitungan detik (rug / market sell
+  // besar). Tidak menunggu dump_confirmed (jendela 10-15 mnt). Butuh PnL <= fastDumpMinPnlPct
+  // supaya wick kecil di posisi yang masih untung tidak ikut tertutup.
+  const fastBins = Number(managementConfig.fastDumpBins ?? 0);
+  if (fastBins > 0 && !pnlSuspect && position.pnl_pct != null
+      && Number(position.bins_down_fast ?? 0) >= fastBins
+      && position.pnl_pct <= Number(managementConfig.fastDumpMinPnlPct ?? -1)) {
+    return { action: "CLOSE", rule: 8, reason: `fast dump stop (-${position.bins_down_fast} bins in ${managementConfig.fastDumpWindowSec ?? 60}s)` };
+  }
   if (!pnlSuspect && position.pnl_pct != null && position.pnl_pct <= managementConfig.stopLossPct) {
     return { action: "CLOSE", rule: 1, reason: "stop loss" };
+  }
+  // Meridian-OP v-03 Rule 7: range exit. Lihat rangeConsumedPct().
+  const rangeLimit = Number(managementConfig.rangeExitConsumedPct ?? 0);
+  if (rangeLimit > 0 && !pnlSuspect) {
+    const consumed = rangeConsumedPct(position, tracked);
+    const maxPnl = Number(managementConfig.rangeExitMaxPnlPct ?? 0);
+    if (consumed != null && consumed >= rangeLimit && (position.pnl_pct == null || position.pnl_pct <= maxPnl)) {
+      return { action: "CLOSE", rule: 7, reason: `range stop loss (${consumed}% of range consumed)` };
+    }
   }
   // With partial TP on, +takeProfitPct only takes a slice (modules/partial-tp.js); the
   // full close moves up to partialTpFinalPct and the runner is otherwise left to trailing/SL.
@@ -82,6 +100,21 @@ export function getDeterministicCloseRule(position, managementConfig) {
     return { action: "CLOSE", rule: 5, reason: "low yield" };
   }
   return null;
+}
+
+/**
+ * Meridian-OP v-03. Berapa persen range SOL (dari bin teratas/deploy ke bin terbawah) yang sudah
+ * dilewati harga. Di bid-ask SOL-only bin paling tebal ada di bawah, jadi PnL hampir datar sampai
+ * ~50% range lalu menukik (range 69 bin / step 100: 50% ≈ −2,7%, 70% ≈ −7%, 100% ≈ −19%).
+ * >100 = OOR kiri. null bila bin tidak diketahui. Pure.
+ */
+export function rangeConsumedPct(position, tracked = null) {
+  const a = Number(position?.active_bin), lo = Number(position?.lower_bin), hi = Number(position?.upper_bin);
+  if (![a, lo, hi].every(Number.isFinite) || hi <= lo) return null;
+  const deployBin = Number(tracked?.active_bin_at_deploy);
+  const top = Number.isFinite(deployBin) && deployBin > lo && deployBin < hi ? deployBin : hi;
+  if (a >= top) return 0;
+  return Math.round(((top - a) / (top - lo)) * 1000) / 10;
 }
 
 /**

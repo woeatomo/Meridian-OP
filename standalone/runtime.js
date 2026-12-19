@@ -25,7 +25,7 @@ import { enableHistoryPersistence, flushHistory } from "../modules/dump-detector
 import { startRpcHealthMonitor } from "../modules/rpc-health.js";
 import { checkWalletConsistency } from "../modules/wallet-check.js";
 import { getWalletBalances } from "../tools/wallet.js";
-import { getTrackedPositions, confirmPeak, updatePnlAndCheckExits, registerExitSignal, syncOpenPositions, setTriggerWallets } from "../state.js";
+import { getTrackedPositions, confirmPeak, updatePnlAndCheckExits, registerExitSignal, exitConfirmPolicy, lossFirstOrder, syncOpenPositions, setTriggerWallets } from "../state.js";
 import { recordPositionSnapshot } from "../pool-memory.js";
 import { getDeterministicCloseRule, computeBinsBelow } from "../exit-rules.js";
 
@@ -308,7 +308,8 @@ function startPnlPoller() {
         }).catch(e => { log("poll", `Portfolio guard failed: ${e.message}`); return null; });
       } finally { manageBusy = false; }
       if (guard?.closed?.length) return;
-      for (const p of live.positions) {
+      // v-03: posisi paling rugi diproses dulu (satu aksi per tick).
+      for (const p of lossFirstOrder(live.positions)) {
         confirmPeak(p.position, p.pnl_pct, confirmTicks);
         const exit = updatePnlAndCheckExits(p.position, p, config.management);
         const closeRule = exit ? null : getDeterministicCloseRule(p, config.management);
@@ -318,7 +319,9 @@ function startPnlPoller() {
         // Meridian-OP partial TP: takes a slice, confirmed like an exit.
         const partial = signal ? null : partialTpSignal(p);
         if (partial) { signal = partial.signal; reason = partial.reason; }
-        const { fire } = registerExitSignal(p.position, signal, confirmTicks);
+        // v-03: exit rugi = satu kunci LOSS_EXIT + lossExitConfirmTicks (default 1).
+        const policy = exitConfirmPolicy(signal, confirmTicks, config.management);
+        const { fire } = registerExitSignal(p.position, policy.key, policy.ticks);
         if (!signal) {
           // Meridian-OP: no exit pending — slow downtrend may warrant a reshape.
           manageBusy = true;
@@ -342,7 +345,7 @@ function startPnlPoller() {
           }
           break; // one action per tick
         }
-        log("poll", `Exit confirmed (${confirmTicks} ticks): ${p.pair ?? p.position.slice(0, 8)} — ${reason} — closing`);
+        log("poll", `Exit confirmed (${policy.ticks} ticks): ${p.pair ?? p.position.slice(0, 8)} — ${reason} — closing`);
         if (/emergency/i.test(reason || "")) notifyAlert("EMERGENCY_SL", `${p.pair ?? p.position.slice(0, 8)}: ${reason} — PnL ${p.pnl_pct}% | signals ${JSON.stringify(p.dump_signals ?? {})}`).catch(() => {});
         manageBusy = true; // hold the slow cycle off this position
         try {

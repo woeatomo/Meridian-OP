@@ -821,5 +821,57 @@ console.log("\n[VW] volume watch (log mode)");
   check("volumeWatchMode defaults to log", V.volumeWatchSettings(config).mode === "log");
 }
 
+console.log("\n[V3] v-03 exit fixes — range stop, fast dump, loss confirm, paper fee model");
+{
+  const { rangeConsumedPct } = await import("../exit-rules.js");
+  const { exitConfirmPolicy, lossFirstOrder } = await import("../state.js");
+  const { distributeQuote, positionValue, valueNearActive, feeActiveRatePerMinFromPool, tickPosition } = await import("../modules/paper.js");
+  const base = { position: "V3X", pool: "P", lower_bin: -68, upper_bin: 0 };
+  check("range consumed: at top 0%, mid 50%, bottom 100%, below range >100",
+    rangeConsumedPct({ ...base, active_bin: 0 }) === 0 && rangeConsumedPct({ ...base, active_bin: -34 }) === 50
+    && rangeConsumedPct({ ...base, active_bin: -68 }) === 100 && rangeConsumedPct({ ...base, active_bin: -80 }) > 100);
+  check("range consumed: unknown bins -> null", rangeConsumedPct({ position: "x" }) === null);
+  const mc = { ...cfg, rangeExitConsumedPct: 70, rangeExitMaxPnlPct: 0, fastDumpBins: 8, fastDumpMinPnlPct: -1, stopLossPct: -15 };
+  const r7 = getDeterministicCloseRule({ ...base, active_bin: -50, pnl_pct: -6 }, mc);
+  check("Rule 7 closes at >=70% range consumed with PnL <= 0", r7?.rule === 7, JSON.stringify(r7));
+  check("Rule 7 holds at 60% consumed", getDeterministicCloseRule({ ...base, active_bin: -41, pnl_pct: -4 }, mc) === null);
+  check("Rule 7 holds when PnL still positive", getDeterministicCloseRule({ ...base, active_bin: -55, pnl_pct: 1.5 }, mc) === null);
+  check("Rule 7 off when rangeExitConsumedPct = 0", getDeterministicCloseRule({ ...base, active_bin: -60, pnl_pct: -8 }, { ...mc, rangeExitConsumedPct: 0 }) === null);
+  const r8 = getDeterministicCloseRule({ ...base, active_bin: -20, pnl_pct: -2, bins_down_fast: 9 }, mc);
+  check("Rule 8 fast dump closes (9 bins/60s, PnL -2%)", r8?.rule === 8, JSON.stringify(r8));
+  check("Rule 8 holds when PnL above fastDumpMinPnlPct", getDeterministicCloseRule({ ...base, active_bin: -20, pnl_pct: 0.5, bins_down_fast: 12 }, mc) === null);
+  check("Rule 8 holds on a small drop", getDeterministicCloseRule({ ...base, active_bin: -20, pnl_pct: -2, bins_down_fast: 5 }, mc) === null);
+  check("Rule 8/7 never act on suspect PnL", getDeterministicCloseRule({ ...base, active_bin: -60, pnl_pct: -9, bins_down_fast: 20, pnl_pct_suspicious: true }, mc) === null);
+  const a = exitConfirmPolicy("RULE_0", 2, { lossExitConfirmTicks: 1 }), b = exitConfirmPolicy("STOP_LOSS", 2, {});
+  check("loss exits share one key + 1 tick", a.key === "LOSS_EXIT" && b.key === "LOSS_EXIT" && a.ticks === 1 && b.ticks === 1 && a.loss);
+  const t = exitConfirmPolicy("TRAILING_TP", 2, {});
+  check("TP/trailing keep their key + confirmTicks", t.key === "TRAILING_TP" && t.ticks === 2 && !t.loss && exitConfirmPolicy(null, 2, {}).key === null);
+  check("lossFirstOrder puts the worst PnL first (null = 0)",
+    lossFirstOrder([{ position: "a", pnl_pct: 2 }, { position: "b", pnl_pct: -9 }, { position: "c", pnl_pct: null }]).map((x) => x.position).join("") === "bca");
+  // fast-dump stat from tick history
+  forgetPosition("V3F");
+  for (let i = 0; i <= 12; i++) recordTick("V3F", { active_bin: i < 10 ? 0 : -10 * (i - 9), pnl_pct: 0 }, T0 + i * 10_000);
+  const ms = movementStats("V3F", { binStep: 100, cfg: { ...cfg, fastDumpWindowSec: 60 }, now: T0 + 120_000 });
+  check("movementStats.bins_down_fast sees a 30-bin drop inside 60s", ms.bins_down_fast === 30, JSON.stringify(ms));
+  forgetPosition("V3F");
+  // paper fee model
+  const w = distributeQuote(1, -68, 0, "bid_ask");
+  const near = valueNearActive({ minBin: -68, weights: w }, 0, 100, 5);
+  check("bid-ask: only a small share of value sits near the active bin", near > 0 && near < 0.05, String(near));
+  check("feeActiveRatePerMinFromPool reads fee_active_tvl_ratio (%) over 60m", Math.abs(feeActiveRatePerMinFromPool({ fee_active_tvl_ratio: 6 }, 60) - 0.001) < 1e-12
+    && feeActiveRatePerMinFromPool({ fee: 60, active_tvl: 1000 }, 60) === 0.001 && feeActiveRatePerMinFromPool(null) === null);
+  const mk = () => ({ min_bin: -68, max_bin: 0, bin_step: 100, weights: w, deposit: 1, fees_unclaimed: 0, fees_claimed: 0, last_fee_at: new Date(T0).toISOString() });
+  const pActive = mk(), pOld = mk();
+  tickPosition(pActive, 0, 0.001, { paper: { feeModel: "active", feeActiveBins: 5 } }, T0 + 10 * MIN, 0.001);
+  tickPosition(pOld, 0, 0.001, { paper: { feeModel: "position" } }, T0 + 10 * MIN, 0.001);
+  check("active fee model accrues far less than the old whole-position model", pActive.fees_unclaimed > 0 && pActive.fees_unclaimed < pOld.fees_unclaimed / 10,
+    `${pActive.fees_unclaimed} vs ${pOld.fees_unclaimed}`);
+  const pFallback = mk();
+  tickPosition(pFallback, 0, 0.001, { paper: { feeModel: "active" } }, T0 + 10 * MIN, null);
+  check("active model falls back to the old one when the active rate is unknown", Math.abs(pFallback.fees_unclaimed - pOld.fees_unclaimed) < 1e-12);
+  check("v-03 defaults", config.management.rangeExitConsumedPct === 70 && config.management.lossExitConfirmTicks === 1
+    && config.management.oorLeftWaitMinutes === 3 && config.management.lossCloseCooldownHours === 24 && config.paper.feeModel === "active");
+}
+
 console.log(failed === 0 ? "\nALL TESTS PASSED" : `\n${failed} TEST(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

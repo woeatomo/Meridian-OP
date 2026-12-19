@@ -90,6 +90,10 @@ export const config = {
     txFeeSol:      u.paperTxFeeSol      ?? 0.0002, // per simulated transaction
     swapCostPct:   u.paperSwapCostPct   ?? 0.5,    // token -> quote on withdraw/close
     feeMultiplier: u.paperFeeMultiplier ?? 1,      // scales the fee estimate (pool fees/TVL)
+    // v-03: "active" = fee hanya untuk likuiditas di sekitar active bin (fee/active TVL × nilai dalam
+    // ±feeActiveBins bin). "position" = model lama (fee/TVL pool × seluruh nilai posisi — terlalu optimis untuk bid-ask).
+    feeModel:      u.paperFeeModel      ?? "active",
+    feeActiveBins: u.paperFeeActiveBins ?? 5,
   },
   // Telegram /pnl calendar image (modules/pnl-calendar.js).
   pnlCalendar: {
@@ -178,6 +182,23 @@ export const config = {
     stopLossPct:           u.stopLossPct           ?? -15,
     // Meridian-OP: Emergency SL — hanya aktif bila dump terkonfirmasi (exit-rules.js).
     emergencyStopLossPct:  u.emergencyStopLossPct  ?? -10,
+    // Meridian-OP v-03: exit berbasis RANGE (exit-rules Rule 7). Di bid-ask SOL-only PnL baru anjlok
+    // di dasar range (range 50 bin: dasar range ≈ −14%), jadi SL −15% baru jalan setelah OOR kiri.
+    // Tutup saat active bin sudah memakan >= X% range dari atas (dan PnL <= rangeExitMaxPnlPct). 0 = mati.
+    rangeExitConsumedPct:  u.rangeExitConsumedPct  ?? 70,
+    rangeExitMaxPnlPct:    u.rangeExitMaxPnlPct    ?? 0,
+    // Meridian-OP v-03: dump cepat (exit-rules Rule 8) — active bin turun >= N bin dalam M detik
+    // DAN PnL <= fastDumpMinPnlPct -> close tanpa menunggu dump_confirmed (yang butuh 10-15 mnt). 0 = mati.
+    fastDumpBins:          u.fastDumpBins          ?? 8,
+    fastDumpWindowSec:     u.fastDumpWindowSec     ?? 60,
+    fastDumpMinPnlPct:     u.fastDumpMinPnlPct     ?? -1,
+    // Meridian-OP v-03: exit rugi (SL, Emergency SL, range, dump cepat, OOR kiri) cukup N tick (default 1);
+    // TP / trailing / partial tetap pakai pnlConfirmTicks.
+    lossExitConfirmTicks:  u.lossExitConfirmTicks  ?? 1,
+    // Meridian-OP v-03: OOR kiri (posisi penuh token) ditutup setelah N menit (dulu ikut outOfRangeWaitMinutes 30).
+    oorLeftWaitMinutes:    u.oorLeftWaitMinutes    ?? 3,
+    // Meridian-OP v-03: cooldown pool + token setelah SATU exit rugi (SL/emergency/range/dump cepat). 0 = mati.
+    lossCloseCooldownHours: u.lossCloseCooldownHours ?? 24,
     takeProfitPct:         u.takeProfitPct         ?? u.takeProfitFeePct ?? 5,
     // Meridian-OP: OOR kanan (pump di atas range) — guard untuk HOLD bila PnL minus.
     oorRightMaxWaitMinutes: u.oorRightMaxWaitMinutes ?? 240,

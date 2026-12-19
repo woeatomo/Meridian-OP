@@ -138,6 +138,7 @@ export async function annotatePositions(positions, { binStepFor = null, getCandl
       p.dump_confirmed = d.dump_confirmed;
       p.dump_signals = d.signals;
       p.bins_down_10m = d.stats.bins_down_10m;
+      p.bins_down_fast = d.stats.bins_down_fast ?? 0;
       p.price_change_15m_pct = d.stats.price_change_15m_pct;
       p.low_bin_10m = d.stats.low_bin_10m;
       if (lastDumpState.get(p.position) !== d.dump_confirmed) {

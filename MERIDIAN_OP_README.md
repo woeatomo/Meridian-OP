@@ -93,6 +93,25 @@ Lessons / pool-memory mencatat satu trade per lineage (modal awal + total durasi
 - Format respons OHLCV Meteora belum diverifikasi dari container build; parser dibuat defensif.
   Bila fetch gagal, sinyal candle dianggap tidak aktif (dump butuh harga + bin).
 
+### v-03 — perbaikan exit (dari hasil paper Desember: win rate 68% tapi realized minus)
+
+Masalahnya: di bid-ask SOL-only PnL hampir datar sampai ~50% range lalu menukik di dasar range
+(range 69 bin / step 100: 50% range ≈ −2,7%, 70% ≈ −7%, 100% ≈ −19%; range 50 bin: dasar range ≈ −14%).
+Jadi SL −15% baru kena **setelah** harga keluar dari bawah range — ditambah OOR kiri ditunggu 30 menit dan
+konfirmasi 2 tick, rugi tembus −19/−20%.
+
+| Key | Default | Fungsi |
+|---|---|---|
+| `rangeExitConsumedPct` | 70 | **Rule 7 range stop** — tutup bila harga sudah melewati ≥ X% range (dari bin deploy ke bawah) dan PnL ≤ `rangeExitMaxPnlPct` (0). 0 = mati. |
+| `fastDumpBins` / `fastDumpWindowSec` / `fastDumpMinPnlPct` | 8 / 60 / −1 | **Rule 8 dump cepat** — bin turun ≥ N dalam M detik dan PnL ≤ −1% → tutup tanpa menunggu `dump_confirmed` (jendela 10–15 mnt). 0 = mati. |
+| `lossExitConfirmTicks` | 1 | SL, Emergency SL, Rule 7/8 dan OOR kiri cukup 1 tick dan berbagi satu kunci `LOSS_EXIT` (streak tidak reset saat sinyal berganti). TP/trailing/partial tetap `pnlConfirmTicks`. Poller memproses posisi paling rugi dulu. |
+| `oorLeftWaitMinutes` | 3 | OOR kiri (posisi penuh token) ditutup setelah 3 mnt (dulu ikut `outOfRangeWaitMinutes` 30). |
+| `lossCloseCooldownHours` | 24 | Pool + token cooldown setelah **satu** exit rugi (dulu hanya setelah 2× Emergency SL). |
+| `paperFeeModel` / `paperFeeActiveBins` | `"active"` / 5 | Paper: fee hanya untuk likuiditas dalam ±5 bin dari active bin, dengan rate fee/active TVL. Model lama (`"position"`) membebankan fee/TVL pool ke seluruh nilai posisi — terlalu optimis untuk bid-ask. Kalau rate active TVL tidak tersedia, otomatis pakai model lama. |
+
+Catatan: hasil paper setelah update ini **tidak bisa dibandingkan langsung** dengan paper sebelumnya karena model fee berubah
+(fee paper akan jauh lebih kecil, tapi lebih dekat ke live). Reset paper (`paper-wallet.json`) sebelum tes baru.
+
 ## Setup VPS baru (Ubuntu 22.04 / 24.04)
 
 1. **Paket dasar + Node 22 + PM2** (sebagai user biasa dengan sudo, bukan root):

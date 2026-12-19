@@ -456,6 +456,25 @@ export function confirmPeak(position_address, candidatePnlPct, confirmTicks = 2)
  * noisy tick can't close a position. Streak resets whenever the signal clears or changes.
  * Returns { fire, action, count }.
  */
+/**
+ * Meridian-OP v-03. Exit rugi (SL, Emergency SL, range stop, dump cepat, OOR kiri) digabung jadi satu
+ * kunci "LOSS_EXIT" supaya streak konfirmasi tidak reset saat sinyalnya berganti (mis. RULE_0 -> STOP_LOSS),
+ * dan cukup `lossExitConfirmTicks` tick (default 1). Sinyal lain (TP, trailing, partial) tidak berubah.
+ * Pure. Return { key, ticks, loss }.
+ */
+const LOSS_SIGNALS = new Set(["STOP_LOSS", "OUT_OF_RANGE", "RULE_0", "RULE_1", "RULE_7", "RULE_8"]);
+export function exitConfirmPolicy(signal, confirmTicks = 2, mgmtConfig = {}) {
+  if (!signal || !LOSS_SIGNALS.has(signal)) return { key: signal, ticks: confirmTicks, loss: false };
+  const t = Number(mgmtConfig.lossExitConfirmTicks ?? 1);
+  return { key: "LOSS_EXIT", ticks: Math.max(1, Number.isFinite(t) ? t : 1), loss: true };
+}
+
+/** v-03: urutkan posisi supaya yang paling rugi diproses dulu di poller (satu aksi per tick). Pure. */
+export function lossFirstOrder(positions) {
+  const v = (p) => (p?.pnl_pct == null || !Number.isFinite(Number(p.pnl_pct)) ? 0 : Number(p.pnl_pct));
+  return [...(positions || [])].sort((a, b) => v(a) - v(b));
+}
+
 export function registerExitSignal(position_address, signal, confirmTicks = 2) {
   const state = load();
   const pos = state.positions[position_address];
@@ -607,10 +626,14 @@ export function updatePnlAndCheckExits(position_address, positionData, mgmtConfi
   const isOorRight = active_bin != null && upper_bin != null && active_bin > upper_bin;
   if (pos.out_of_range_since && !isOorRight) {
     const minutesOOR = Math.floor((Date.now() - new Date(pos.out_of_range_since).getTime()) / 60000);
-    if (minutesOOR >= mgmtConfig.outOfRangeWaitMinutes) {
+    // v-03: OOR kiri yang pasti (harga di bawah range = posisi penuh token yang sedang turun)
+    // pakai batas sendiri yang jauh lebih pendek; arah tak diketahui tetap pakai batas lama.
+    const isOorLeft = active_bin != null && positionData.lower_bin != null && active_bin < positionData.lower_bin;
+    const waitLimit = isOorLeft ? (mgmtConfig.oorLeftWaitMinutes ?? mgmtConfig.outOfRangeWaitMinutes) : mgmtConfig.outOfRangeWaitMinutes;
+    if (minutesOOR >= waitLimit) {
       return {
         action: "OUT_OF_RANGE",
-        reason: `Out of range for ${minutesOOR}m (limit: ${mgmtConfig.outOfRangeWaitMinutes}m)`,
+        reason: `Out of range${isOorLeft ? " (below range)" : ""} for ${minutesOOR}m (limit: ${waitLimit}m)`,
       };
     }
   }

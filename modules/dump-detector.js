@@ -112,12 +112,15 @@ export function binMovePct(fromBin, toBin, binStep) {
  */
 export function movementStats(position, { binStep = null, cfg = {}, now = Date.now() } = {}) {
   const list = history.get(position) ?? [];
-  if (!list.length) return { samples: 0, coverage_min: 0, bins_down_10m: 0, price_change_15m_pct: null, low_bin_10m: null, current_bin: null };
+  if (!list.length) return { samples: 0, coverage_min: 0, bins_down_10m: 0, bins_down_fast: 0, price_change_15m_pct: null, low_bin_10m: null, current_bin: null };
   const cur = list[list.length - 1];
   const binWin = windowSamples(list, (cfg.dumpBinWindowMin ?? 10) * 60_000, now);
   const priceWin = windowSamples(list, (cfg.dumpPriceWindowMin ?? 15) * 60_000, now);
   const maxBin = arr => Math.max(...arr.map(s => s.maxBin ?? s.bin));
   const binsDown = binWin.length ? Math.max(0, maxBin(binWin) - cur.bin) : 0;
+  // v-03: penurunan bin dalam jendela pendek (dump cepat / rug), lihat exit-rules Rule 8.
+  const fastWin = windowSamples(list, Math.max(10, Number(cfg.fastDumpWindowSec ?? 60)) * 1000, now);
+  const binsDownFast = fastWin.length ? Math.max(0, maxBin(fastWin) - cur.bin) : 0;
   let priceChange = null;
   if (priceWin.length) {
     const fromBin = maxBin(priceWin);
@@ -133,6 +136,7 @@ export function movementStats(position, { binStep = null, cfg = {}, now = Date.n
     samples: list.length,
     coverage_min: (now - list[0].ts) / 60_000,
     bins_down_10m: binsDown,
+    bins_down_fast: binsDownFast,
     price_change_15m_pct: priceChange == null ? null : Math.round(priceChange * 100) / 100,
     low_bin_10m: binWin.length ? Math.min(...binWin.map(s => s.bin)) : cur.bin,
     current_bin: cur.bin,

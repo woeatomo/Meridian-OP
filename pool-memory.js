@@ -203,6 +203,16 @@ export function recordPoolDeploy(poolAddress, deployData) {
     log("pool-memory", `Pump-close cooldown for ${entry.name} until ${until}`);
   }
 
+  // Meridian-OP v-03: SATU exit rugi (stop loss / emergency / range stop / fast dump / OOR kiri)
+  // -> pool + token cooldown. Mencegah masuk lagi ke token yang baru saja membuat rugi.
+  const lossHours = Math.max(0, Number(config.management.lossCloseCooldownHours ?? 24));
+  if (lossHours > 0 && /stop loss|emergency|fast dump|below range/i.test(String(deploy.close_reason || ""))) {
+    const reason = `loss exit: ${String(deploy.close_reason).slice(0, 60)}`;
+    const until = setPoolCooldown(entry, lossHours, reason);
+    if (entry.base_mint) setBaseMintCooldown(db, entry.base_mint, lossHours, reason);
+    log("pool-memory", `Loss-exit cooldown for ${entry.name} until ${until}`);
+  }
+
   // Meridian-OP: N Emergency SL dalam 24 jam pada token yang sama -> cooldown token.
   if (/emergency/i.test(String(deploy.close_reason || "")) && entry.base_mint) {
     const maxPerDay = Math.max(1, Number(config.management.emergencySlMaxPerTokenPerDay ?? 2));
